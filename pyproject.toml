@@ -14,6 +14,8 @@ dependencies = [
     "httpx",
     "platformdirs",
     "hatchling",
+    "kokoro-onnx>=0.6.1",
+    "emoji>=2.16.0",
 ]
 
 [build-system]

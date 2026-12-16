@@ -12,9 +12,14 @@ class Conversation:
             }
         )
 
-    def ask(self, user_text: str) -> str:
+    def ask(self, user_text: str, on_text=None) -> str:
         user_message = {"role": "user", "content": user_text}
-        answer = self.llm.chat([*self.messages, user_message])
+        messages = [*self.messages, user_message]
+        answer = (
+            self.llm.chat(messages)
+            if on_text is None
+            else self.llm.chat(messages, on_text=on_text)
+        )
 
         self.messages.append(user_message)
         self.store_message("assistant", answer)

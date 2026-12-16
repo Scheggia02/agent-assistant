@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from ollama import Client
 
 
@@ -6,10 +8,29 @@ class OllamaClient:
         self.model = model
         self.client = Client(host=host)
 
-    def chat(self, messages: list[dict[str, str]]) -> str:
-        response = self.client.chat(model=self.model, messages=messages)
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        on_text: Callable[[str], None] | None = None,
+    ) -> str:
+        response = self.client.chat(
+            model=self.model,
+            messages=messages,
+            think=False,
+            keep_alive="30m",
+            options={"num_ctx": 4096, "num_thread": 10},
+            stream=on_text is not None,
+        )
+        if on_text is None:
+            answer = (response.message.content or "").strip()
+        else:
+            parts = []
+            for chunk in response:
+                if text := chunk.message.content:
+                    parts.append(text)
+                    on_text(text)
+            answer = "".join(parts).strip()
 
-        answer = (response.message.content or "").strip()
         if not answer:
             raise ValueError(f"Ollama returned an empty reply for {self.model}.")
         return answer
