@@ -1,0 +1,13 @@
+[assistant]
+name = "Jarvis"
+language = "en"
+wake_word = "hey_jarvis"
+
+[llm]
+provider = "ollama"
+model = "your-local-model"
+url = "http://localhost:11434"
+
+[speech]
+stt_model = "small"
+tts_model = "en_US-lessac-medium"
