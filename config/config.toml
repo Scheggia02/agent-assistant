@@ -5,8 +5,8 @@ wake_word = "hey_jarvis"
 
 [llm]
 provider = "ollama"
-model = "your-local-model"
-url = "http://localhost:11434"
+model = "qwen3:4b"
+url = "http://127.0.0.1:11434"
 
 [speech]
 stt_model = "small"

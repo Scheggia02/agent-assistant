@@ -11,21 +11,15 @@ class Conversation:
                 "content": content_text,
             }
         )
-    
+
     def ask(self, user_text: str) -> str:
-        self.store_message("user", user_text)
+        user_message = {"role": "user", "content": user_text}
+        answer = self.llm.chat([*self.messages, user_message])
 
-        try:
-            answer = self.llm.chat(self.messages)
-        except Exception:
-            # Remove the failed user message from history
-            self.messages.pop()
-
+        self.messages.append(user_message)
         self.store_message("assistant", answer)
         return answer
 
     def reset(self):
         system_message = self.messages[0]
         self.messages = [system_message]
-
-
