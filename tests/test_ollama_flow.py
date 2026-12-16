@@ -43,6 +43,10 @@ class OllamaFlowTests(unittest.TestCase):
         self.assertEqual(self.conversation.ask("Retry"), "Second answer")
         self.chat.assert_called_with(
             model="test-model",
+            stream=False,
+            keep_alive="30m",
+            think=False,
+            options={"num_ctx": 4096, "num_thread": 10},
             messages=[*history, {"role": "user", "content": "Retry"}],
         )
 
@@ -59,6 +63,7 @@ class OllamaFlowTests(unittest.TestCase):
 
     def test_cli_reports_failure_and_accepts_retry(self):
         with (
+            patch("agent_assistant.main.SpeechRecognizer"),
             patch("builtins.input", side_effect=["Hello", "Retry", "/quit"]),
             patch.object(
                 OllamaClient, "chat", side_effect=[ConnectionError("Offline"), "OK"]
