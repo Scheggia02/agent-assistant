@@ -22,6 +22,7 @@ class HardwareTests(unittest.TestCase):
             patch.object(ct, "get_supported_compute_types", return_value={"float16"}),
             patch("ctypes.WinDLL", create=True) as load,
             patch("agent_assistant.main.SpeechRecognizer") as recognizer,
+            patch("agent_assistant.main.SpeechSynthesizer"),
             patch("agent_assistant.main.run_chat"),
             patch("agent_assistant.main.signal.SIGHUP", None, create=True),
         ):

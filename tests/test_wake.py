@@ -19,6 +19,22 @@ class WakeTests(unittest.TestCase):
         self.wake._cue = Mock()
         self.frame = (np.ones(3840, dtype=np.float32), np.zeros(1280, dtype=np.int16))
 
+    @patch("onnxruntime.InferenceSession")
+    def test_silero_keeps_state_between_frames_and_resets_per_turn(self, session):
+        from agent_assistant.wake import VAD_FRAME_SAMPLES, SpeechDetector
+
+        detector = SpeechDetector()
+        state = np.ones_like(detector.h)
+        session.return_value.run.side_effect = [
+            (np.array([[score]]), state, state) for score in (0.25, 0.75)
+        ]
+        score = detector.predict(self.frame[1], frame_size=VAD_FRAME_SAMPLES)
+        self.assertEqual(score, 0.5)
+        self.assertIs(session.return_value.run.call_args.args[1]["h"], state)
+        detector.reset_states()
+        self.assertFalse(detector.h.any())
+        self.assertFalse(detector.c.any())
+
     def test_switch_restarts_active_listener_on_same_mic(self):
         self.wake.device = 7
         old = self.wake.thread = Mock()
@@ -71,33 +87,32 @@ class WakeTests(unittest.TestCase):
         stream.return_value.__exit__.assert_called_once()
         self.send.assert_not_called()
 
-    def test_only_playback_accepts_weaker_matches(self):
+    def test_keyword_match_works_during_playback_and_idle(self):
         playback = self.wake.playback = Mock()
         playback.suppress.side_effect = lambda pcm: pcm
-        for active, scores, expected in [
-            (False, [0.43], False), (True, [0.43], True),
-            (False, [0.25, 0.26], False), (True, [0.25, 0.26], True),
-            (True, [0.35, 0.01], False),
-        ]:
-            with self.subTest(active=active, scores=scores):
+        for active in (False, True):
+            with self.subTest(active=active):
                 playback.active = active
-                self.wake._frames = Mock(return_value=[self.frame] * len(scores))
-                self.wake.detector.predict.side_effect = [{"hey_jarvis": x} for x in scores]
-                self.assertEqual(self.wake._wait(), expected)
+                self.wake._frames = Mock(return_value=[self.frame] * 3)
+                self.wake.detector.predict.side_effect = [False, True]
+                self.assertTrue(self.wake._wait())
+        self.assertEqual(playback.suppress.call_count, 2)
 
-    def test_sustained_match_but_not_one_weak_spike(self):
-        self.wake._frames = Mock(return_value=[self.frame] * 4)
-        predict = self.wake.detector.predict
-        predict.side_effect = [{"hey_jarvis": x} for x in (0.4, 0.01, 0.31, 0.35)]
-        self.assertTrue(self.wake._wait())
-        self.assertEqual(predict.call_count, 4)
+    @patch("agent_assistant.wake.SpeechDetector")
+    @patch("agent_assistant.wake.NameDetector")
+    def test_all_profiles_use_named_wake(self, detector, vad):
+        for profile in PERSONAS.values():
+            self.wake.profile = profile
+            self.wake._load()
+            detector.assert_called_with(profile)
+            self.assertIs(self.wake.vad, vad.return_value)
 
     @patch("builtins.print")
     def test_quiet_input_reported_once(self, output):
         self.wake._frames = Mock(return_value=[(np.zeros(3840), self.frame[1])] * 150)
-        self.wake.detector.predict.return_value = {"hey_jarvis": 0.02}
+        self.wake.detector.predict.return_value = False
         self.assertFalse(self.wake._wait())
-        self.assertEqual(sum("Best wake score" in str(c) for c in output.call_args_list), 1)
+        self.assertEqual(sum(" peak " in str(c) for c in output.call_args_list), 1)
         self.assertIn("Very quiet input", str(output.call_args_list))
 
     @patch("agent_assistant.wake.monotonic", side_effect=[0, 3.1])
@@ -114,10 +129,12 @@ class WakeTests(unittest.TestCase):
     def test_switch_only_wake_mic(self, sd):
         recorder = AudioRecorder(8)
         wake = WakeListener(recorder, self.send)
-        with patch.object(wake, "start"), patch("builtins.input", side_effect=[
-            "/wake 9", "/mute", "/wake", "/q"
-        ]):
+        with (
+            patch.object(wake, "start"),
+            patch("builtins.input", side_effect=["/wake 9", "/mute", "/wake", "/q"]),
+        ):
             from agent_assistant.main import _chat_loop
+
             _chat_loop(Mock(), recorder, Mock(), wake, Mock(), Mock(), Mock())
             self.assertEqual(wake.start.call_count, 2)
         with wake._stream():
@@ -194,6 +211,7 @@ class WakeTests(unittest.TestCase):
 
     def test_manual_pauses_wake_and_resumes_only_if_enabled(self):
         events = []
+
         def start():
             events.append("start")
             listener.active = True
@@ -205,7 +223,9 @@ class WakeTests(unittest.TestCase):
         with (
             patch("agent_assistant.main.WakeListener") as factory,
             patch("agent_assistant.main.voice_window") as window,
-            patch("builtins.input", side_effect=["/wake", "/v", "/mute", "/voice", "/q"]),
+            patch(
+                "builtins.input", side_effect=["/wake", "/v", "/mute", "/voice", "/q"]
+            ),
         ):
             listener = factory.return_value
             listener.start.side_effect = start
@@ -214,5 +234,7 @@ class WakeTests(unittest.TestCase):
             chat = Mock()
             run_chat(chat, Mock(), Mock(), Mock())
             chat.ask.assert_not_called()
-        self.assertEqual(events, ["start", "mute", "manual", "start", "mute",
-                                  "mute", "manual", "mute"])
+        self.assertEqual(
+            events,
+            ["start", "mute", "manual", "start", "mute", "mute", "manual", "mute"],
+        )

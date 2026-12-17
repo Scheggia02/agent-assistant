@@ -11,8 +11,9 @@ import sounddevice as sd
 
 from .audio_config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
 from .config import PERSONAS
+from .terminal import clear_status
 
-FRAME_MS = 80  # openWakeWord expects 1,280 samples at 16 kHz.
+FRAME_MS = 80
 SILENCE_MS = 1440
 SPEECH_START = 0.5
 SPEECH_CONTINUE = 0.25
@@ -25,12 +26,10 @@ INPUT_QUEUE_SIZE = 64
 QUIET_PEAK = 0.001
 VAD_FRAME_SAMPLES = 640
 
-# Sherpa keyword spotting and legacy openWakeWord thresholds.
+# Sherpa keyword spotting.
 KEYWORD_THREADS = 1
 KEYWORD_SCORE = 1.5
 KEYWORD_THRESHOLD = 0.15
-WAKE_THRESHOLDS = (0.5, 0.3)  # single frame, sustained
-PLAYBACK_THRESHOLDS = (0.42, 0.24)
 
 CUE_HZ = 880
 CUE_MS = 100
@@ -40,15 +39,50 @@ MODELS = MODEL_ROOT / "wake"
 KEYWORD_MODEL = MODELS / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 
 
+class SpeechDetector:
+    """Run the local Silero model on successive PCM frames of one utterance."""
+
+    def __init__(self):
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = options.inter_op_num_threads = 1
+        self.model = ort.InferenceSession(
+            str(MODELS / "silero_vad.onnx"), options, providers=["CPUExecutionProvider"]
+        )
+        self.rate = np.array(SPEECH_HZ, dtype=np.int64)
+        self.reset_states()
+
+    def reset_states(self):
+        # Silero recurrent state dimensions: layers, batch, hidden units.
+        self.h = np.zeros((2, 1, 64), dtype=np.float32)
+        self.c = np.zeros_like(self.h)
+
+    def predict(self, pcm, *, frame_size):
+        scores = []
+        for frame in pcm.reshape(-1, frame_size):
+            inputs = {
+                "input": frame[None, :].astype(np.float32) / PCM16.max,
+                "sr": self.rate,
+                "h": self.h,
+                "c": self.c,
+            }
+            score, self.h, self.c = self.model.run(None, inputs)
+            scores.append(score.item())
+        return float(np.mean(scores))
+
+
 class NameDetector:
-    """Expose keyword matches through the same interface as openWakeWord."""
+    """Listen for the active persona’s wake phrase."""
 
     def __init__(self, profile):
         from sherpa_onnx import KeywordSpotter
 
         folder = KEYWORD_MODEL
         if not (folder / "tokens.txt").is_file():
-            raise FileNotFoundError("Run bash scripts/setup_wake.sh for named wake phrases")
+            raise FileNotFoundError(
+                "Run bash scripts/setup_wake.sh for named wake phrases"
+            )
         suffix = "-epoch-12-avg-2-chunk-16-left-64.onnx"
         # Sherpa reads the tokenized phrase from a file during initialization.
         with TemporaryDirectory() as folder_tmp:
@@ -74,8 +108,8 @@ class NameDetector:
             self.model.decode_stream(self.stream)
             if self.model.get_result(self.stream):
                 self.model.reset_stream(self.stream)
-                return {"match": 1.0}
-        return {"match": 0.0}
+                return True
+        return False
 
 
 class WakeListener:
@@ -113,8 +147,12 @@ class WakeListener:
     def select_device(self, device):
         """Check the new input before releasing a working microphone."""
         info = sd.query_devices(device, "input")
-        sd.check_input_settings(device=device, channels=1, dtype="float32",
-                                samplerate=self.recorder.sample_rate)
+        sd.check_input_settings(
+            device=device,
+            channels=1,
+            dtype="float32",
+            samplerate=self.recorder.sample_rate,
+        )
         self.mute()
         self.device = device
         print(f"Wake mic {device} — {info['name']}")
@@ -134,20 +172,8 @@ class WakeListener:
             self.thread = None
 
     def _load(self):
-        from openwakeword.model import Model
-        from openwakeword.vad import VAD
-
-        self.vad = VAD(str(MODELS / "silero_vad.onnx"))
-        # Older installations may only have the original Jarvis detector.
-        if self.profile != PERSONAS["jarvis"] or (KEYWORD_MODEL / "tokens.txt").is_file():
-            self.detector = NameDetector(self.profile)
-            return
-        self.detector = Model(
-            wakeword_models=[str(MODELS / "hey_jarvis_v0.1.onnx")],
-            melspec_model_path=str(MODELS / "melspectrogram.onnx"),
-            embedding_model_path=str(MODELS / "embedding_model.onnx"),
-            inference_framework="onnx",
-        )
+        self.detector = NameDetector(self.profile)
+        self.vad = SpeechDetector()
 
     @contextmanager
     def _stream(self):
@@ -179,52 +205,57 @@ class WakeListener:
                 chunk = chunks.get(timeout=FRAME_MS / 1000)
             except Empty:
                 if monotonic() - last_input >= INPUT_TIMEOUT_SECONDS:
-                    raise RuntimeError(f"No audio from microphone {self.mic_label} for {INPUT_TIMEOUT_SECONDS} seconds")
+                    raise RuntimeError(
+                        f"No audio from microphone {self.mic_label} for {INPUT_TIMEOUT_SECONDS} seconds"
+                    )
                 continue
             last_input = monotonic()
             pending = np.concatenate((pending, chunk))
             while len(pending) >= size and not self.stop.is_set():
                 raw, pending = pending[:size], pending[size:]
-                pcm = np.clip(self.recorder.resample(raw) * PCM16.max, PCM16.min, PCM16.max)
+                pcm = np.clip(
+                    self.recorder.resample(raw) * PCM16.max, PCM16.min, PCM16.max
+                )
                 yield raw, pcm.astype(np.int16)
 
     def _wait(self):
         self.detector.reset()
-        peak = best = previous = 0.0
-        debug_peak = debug_score = 0.0
+        peak = 0.0
+        debug_peak = 0.0
         debug_frames = 0
         with self._stream() as stream:
             for index, (raw, pcm) in enumerate(self._frames(stream), start=1):
                 if index == 1:
-                    print(f'\nMic {self.mic_label} ready. Say "{self.profile.wake_phrase}", '
-                          'then wait for the tone. Type /mute to stop.', flush=True)
+                    print(
+                        f'\nMic {self.mic_label} ready. Say "{self.profile.wake_phrase}", '
+                        "then wait for the tone. Type /mute to stop.",
+                        flush=True,
+                    )
                 playing = self.playback is not None and self.playback.active
                 if playing:
                     pcm = self.playback.suppress(pcm)
-                score = float(max(self.detector.predict(pcm).values()))
-                if self.debug and playing:
-                    debug_peak = max(debug_peak, float(np.max(np.abs(raw))))
-                    debug_score = max(debug_score, score)
-                    debug_frames += 1
-                    if debug_frames * FRAME_MS >= DEBUG_REPORT_MS:
-                        print(f"Playback | mic {self.mic_label} peak {debug_peak:.4f} | "
-                              f"wake score {debug_score:.4f}", flush=True)
-                        debug_frames = 0
-                        debug_peak = debug_score = 0.0
-                # Accept a sustained weaker match without triggering on a single spike.
-                strong, sustained = PLAYBACK_THRESHOLDS if playing else WAKE_THRESHOLDS
-                if score >= strong or min(previous, score) >= sustained:
+                if self.detector.predict(pcm):
+                    clear_status()
                     print("Wake phrase detected.", flush=True)
                     return True
-                previous = score
+                if self.debug and playing:
+                    debug_peak = max(debug_peak, float(np.max(np.abs(raw))))
+                    debug_frames += 1
+                    if debug_frames * FRAME_MS >= DEBUG_REPORT_MS:
+                        print(
+                            f"Playback | mic {self.mic_label} peak {debug_peak:.4f}",
+                            flush=True,
+                        )
+                        debug_frames = 0
+                        debug_peak = 0.0
                 if self.report_input:
                     peak = max(peak, float(np.max(np.abs(raw))))
-                    best = max(best, score)
                     if index * FRAME_MS >= INPUT_REPORT_MS:
-                        print(f"Mic {self.mic_label} peak {peak:.4f} | "
-                              f"Best wake score {best:.4f}", flush=True)
+                        print(f"Mic {self.mic_label} peak {peak:.4f}", flush=True)
                         if peak < QUIET_PEAK:
-                            print("Very quiet input. Check microphone selection and mute.")
+                            print(
+                                "Very quiet input. Check microphone selection and mute."
+                            )
                         self.report_input = False
         return False
 
@@ -246,13 +277,17 @@ class WakeListener:
                 if self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES) >= threshold:
                     last_voice = len(frames)
                 if not last_voice and len(frames) * FRAME_MS >= SPEECH_TIMEOUT_MS:
-                    print(f"No speech detected. Say {self.profile.wake_phrase} to try again.")
+                    print(
+                        f"No speech detected. Say {self.profile.wake_phrase} to try again."
+                    )
                     return None
                 if last_voice and (len(frames) - last_voice) * FRAME_MS >= SILENCE_MS:
                     break
                 if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
-                    print(f"Reached {MAX_RECORDING_MS // 1000}s without a full pause. "
-                          "Request cancelled. Try a shorter request or /v.")
+                    print(
+                        f"Reached {MAX_RECORDING_MS // 1000}s without a full pause. "
+                        "Request cancelled. Try a shorter request or /v."
+                    )
                     return None
         if last_voice and not self.stop.is_set():
             return np.concatenate(frames)
@@ -280,7 +315,7 @@ class WakeListener:
                 if audio is not None and not self.stop.is_set():
                     try:
                         self.send(audio)
-                    except Exception as error:
+                    except RuntimeError as error:
                         print(f"Voice turn failed: {error}")
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - surface thread failures and keep manual input available
             print(f"Wake listening stopped: {error}. Use /v for manual input.")

@@ -3,13 +3,13 @@ import os
 import numpy as np
 from faster_whisper import WhisperModel
 
-from .audio_config import MODEL_ROOT, SPEECH_HZ
+from .audio_config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
+from .terminal import clear_status
 
 TURBO_MODEL = "large-v3-turbo"
 TURBO_DIR = MODEL_ROOT / "whisper" / TURBO_MODEL
 TURBO_LANGUAGE = "en"
 BEAM_SIZE = 5
-STANDALONE_THREADS = 4
 
 # Retry only when the speech filter discarded sustained, quiet input.
 RETRY_FRAME_MS = 20
@@ -28,21 +28,15 @@ def _has_quiet_signal(audio):
     return np.count_nonzero(levels > RETRY_MIN_RMS) >= RETRY_MIN_FRAMES
 
 
-def selected_model():
-    return os.getenv("WHISPER_MODEL", "").strip() or TURBO_MODEL
-
-
 class SpeechRecognizer:
     def __init__(
         self,
-        model_size: str = "small",
+        *,
         device: str = "cpu",
         compute_type: str = "int8",
-        cpu_threads: int = STANDALONE_THREADS,
-        *,
+        cpu_threads: int = WHISPER_THREADS,
         cpu_fallback: bool = False,
     ):
-        self.model_size = model_size
         self.cpu_threads = cpu_threads
         self._can_fallback = cpu_fallback and device == "cuda"
         try:
@@ -53,8 +47,8 @@ class SpeechRecognizer:
             self._switch_to_cpu(error)
 
     def _load(self, device, compute_type):
-        model = self.model_size
-        if model == TURBO_MODEL and (TURBO_DIR / "model.bin").is_file():
+        model = TURBO_MODEL
+        if (TURBO_DIR / "model.bin").is_file():
             model = str(TURBO_DIR)
         return WhisperModel(
             model,
@@ -65,6 +59,7 @@ class SpeechRecognizer:
         )
 
     def _switch_to_cpu(self, error):
+        clear_status()
         print(f"Whisper GPU failed ({error}). Switching to CPU INT8.", flush=True)
         self.model = self._load("cpu", "int8")
         self._can_fallback = False
@@ -79,12 +74,13 @@ class SpeechRecognizer:
         return self._decode(audio, vad_filter)
 
     def _decode(self, audio, vad_filter):
-        options = {"beam_size": BEAM_SIZE, "vad_filter": vad_filter}
-        if self.model_size == TURBO_MODEL:
-            options["language"] = TURBO_LANGUAGE
-
         def decode(samples):
-            segments, info = self.model.transcribe(samples, **options)
+            segments, info = self.model.transcribe(
+                samples,
+                beam_size=BEAM_SIZE,
+                vad_filter=vad_filter,
+                language=TURBO_LANGUAGE,
+            )
             return "".join(seg.text for seg in segments).strip(), info
 
         text, info = decode(audio)
@@ -96,6 +92,7 @@ class SpeechRecognizer:
             if text or info is None:
                 return text
 
+        clear_status()
         if info.duration_after_vad == 0:
             print(
                 "Speech filter found no voice. Check the push-to-talk mic and input level."

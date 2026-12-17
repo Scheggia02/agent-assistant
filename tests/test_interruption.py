@@ -1,4 +1,3 @@
-import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -10,9 +9,8 @@ from ollama import ChatResponse
 
 from agent_assistant.conversation import Conversation
 from agent_assistant.main import run_chat
-from agent_assistant.playback_reference import PlaybackReference
 from agent_assistant.ollama_client import OllamaClient
-from agent_assistant.speech_recognizer import selected_model
+from agent_assistant.playback_reference import PlaybackReference
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 from agent_assistant.spoken_reply import spoken_reply
 from agent_assistant.wake import WakeListener
@@ -26,7 +24,9 @@ class InterruptionTests(unittest.TestCase):
         voice = rng.integers(-800, 800, size=1280, dtype=np.int16)
         ref.begin(samples, 16000)
         ref.position = 10000
-        echo = ((samples[7300:8580] + 0.4 * samples[7260:8540]) * 32767).astype(np.int16)
+        echo = ((samples[7300:8580] + 0.4 * samples[7260:8540]) * 32767).astype(
+            np.int16
+        )
         mixed = voice + echo
         self.assertLess(np.std(ref.suppress(echo)), 20)
         self.assertLess(np.std(ref.suppress(mixed) - voice), 60)
@@ -42,7 +42,7 @@ class InterruptionTests(unittest.TestCase):
         ref.position = 6000
         wake = WakeListener(Mock(), Mock(), playback=ref)
         wake.detector = Mock()
-        wake.detector.predict.return_value = {"hey_jarvis": 0.0}
+        wake.detector.predict.return_value = False
         pcm = (samples[4000:5280] * 32767).astype(np.int16)
         wake._stream = Mock(return_value=nullcontext())
         wake._frames = Mock(return_value=[(samples, pcm)])
@@ -53,9 +53,10 @@ class InterruptionTests(unittest.TestCase):
         self.assertIs(wake.detector.predict.call_args.args[0], pcm)
 
     def test_playback_reference_released_on_output_error(self):
-        speaker = SpeechSynthesizer(engine="piper")
+        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+            speaker = SpeechSynthesizer(engine="pocket")
         with (
-            patch.object(speaker, "_piper", return_value=(np.ones(22050), 22050)),
+            patch.object(speaker, "_pocket", return_value=(np.ones(22050), 22050)),
             patch("agent_assistant.reply_playback.sd.OutputStream") as stream,
             self.assertRaisesRegex(OSError, "no output"),
         ):
@@ -64,19 +65,14 @@ class InterruptionTests(unittest.TestCase):
         stream.return_value.close.assert_called_once()
         self.assertFalse(speaker.playback.active)
 
-    def test_turbo_default_and_override(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(selected_model(), "large-v3-turbo")
-            os.environ["WHISPER_MODEL"] = "medium.en"
-            self.assertEqual(selected_model(), "medium.en")
-
     @patch("agent_assistant.speech_synthesizer.sd.OutputStream")
     def test_active_playback_aborts(self, output):
         stop = Event()
         started = Event()
         stream = output.return_value
         stream.start.side_effect = started.set
-        speaker = SpeechSynthesizer(engine="piper")
+        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+            speaker = SpeechSynthesizer(engine="pocket")
         speaker.render = Mock(return_value=(np.ones(512), 22050))
         with ThreadPoolExecutor(1) as pool:
             result = pool.submit(speaker.speak, "Test", stop=stop)
@@ -92,14 +88,15 @@ class InterruptionTests(unittest.TestCase):
 
     @patch("agent_assistant.speech_synthesizer.sd.OutputStream")
     def test_cancel_during_render_never_starts_playback(self, output):
-        speaker = SpeechSynthesizer(engine="piper")
+        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+            speaker = SpeechSynthesizer(engine="pocket")
         stop = Event()
 
         def render(text):
             stop.set()
             return np.ones(512), 22050
 
-        with patch.object(speaker, "_piper", render):
+        with patch.object(speaker, "_pocket", render):
             speaker.speak("Hello.", stop=stop)
         output.assert_not_called()
 
@@ -116,7 +113,9 @@ class InterruptionTests(unittest.TestCase):
 
         def chunks():
             try:
-                yield ChatResponse(message={"role": "assistant", "content": "One. Two. "})
+                yield ChatResponse(
+                    message={"role": "assistant", "content": "One. Two. "}
+                )
                 self.assertTrue(started.wait(2))
                 stop.set()
                 yield ChatResponse(message={"role": "assistant", "content": "Three."})
@@ -133,8 +132,11 @@ class InterruptionTests(unittest.TestCase):
 
     def test_wake_listener_interrupts_before_each_cue(self):
         actions = []
-        wake = WakeListener(Mock(), lambda audio: actions.append("submit"),
-                            lambda: actions.append("interrupt"))
+        wake = WakeListener(
+            Mock(),
+            lambda audio: actions.append("submit"),
+            lambda: actions.append("interrupt"),
+        )
         wake.detector = Mock()
         wake._wait = Mock(side_effect=[True, True, False])
         wake._cue = lambda: actions.append("cue")

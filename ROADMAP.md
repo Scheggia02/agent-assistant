@@ -4,10 +4,14 @@ Build a local voice and text companion for work and study. Keep speech and infer
 
 ## Phase 1 — Tool calling
 
-- [ ] Connect Ollama tool calls to Python functions for time, timers, session status and file operations.
-- [ ] Validate arguments, restrict files to approved folders and ask before overwriting or deleting anything.
+- [ ] Use Ollama's native tool calling to run approved Python functions. Validate arguments and report failures.
+- [ ] Start with a local arithmetic calculator that accepts only supported math operations.
+- [ ] Add symbolic calculations with SymPy.
+- [ ] Test when the assistant calls a tool, which expression it evaluates and whether it reports the correct result.
+- [ ] Add time, timers and session status through the same tool interface.
+- [ ] Restrict file operations to approved folders and ask before overwriting or deleting anything.
 
-**Done when** the assistant can read a note, save a new summary and report whether it succeeded.
+**Done when** the assistant can calculate from voice or text, show the expression and result, read a note, save a new summary and report whether it succeeded.
 
 ## Phase 2 — Persistent memory
 
@@ -35,6 +39,7 @@ Build a local voice and text companion for work and study. Keep speech and infer
 - [ ] Stream Pocket TTS audio, try partial speech recognition and improve interruptions.
 - [ ] Support follow-up questions without repeating the wake phrase during a configurable window.
 - [ ] Adapt pacing and tone to the conversation.
+- [ ] Preserve LaTeX formulas in chat and read them aloud in natural language.
 
 **Done when** the user can ask, interrupt and follow up naturally. Measure time to first audio and gaps between sentences.
 
@@ -47,5 +52,6 @@ Build a local voice and text companion for work and study. Keep speech and infer
 
 ## Later options
 
+- Route explicit arithmetic directly to the calculator only if benchmarks show a worthwhile speedup over native tool calling.
 - Route harder questions to a larger model on the desktop, with local fallback on the laptop.
 - Delegate complex coding tasks to an existing agent harness with explicit permissions.

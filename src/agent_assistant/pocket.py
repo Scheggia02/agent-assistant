@@ -1,10 +1,28 @@
 """Local English Pocket TTS. Only the setup script downloads assets."""
 
+import re
 from pathlib import Path
 
 import numpy as np
 
 from agent_assistant.audio_config import POCKET_THREADS
+
+
+def split_text(text, fits):
+    """Keep the original words, preferring a clause break near the middle."""
+    if fits(text):
+        yield text
+        return
+    if len(text) <= 1:
+        raise ValueError("Pocket cannot fit a single character")
+    middle = len(text) // 2
+    spaces = [m.start() for m in re.finditer(r"\s+", text)]
+    clauses = [
+        i for i in spaces if text[i - 1] in ",;:.!?" and abs(i - middle) <= middle // 2
+    ]
+    cut = min(clauses or spaces, key=lambda i: abs(i - middle), default=middle)
+    yield from split_text(text[:cut].rstrip(), fits)
+    yield from split_text(text[cut:].lstrip(), fits)
 
 
 def voice_file(directory: Path, name: str) -> Path:
@@ -35,7 +53,34 @@ class PocketEngine:
         self.model = TTSModel.load_model(config=directory / "english.yaml")
         self.state = self.model.get_state_for_audio_prompt(path)
 
+    def _fits(self, text):
+        from pocket_tts.default_parameters import MAX_TOKEN_PER_CHUNK
+        from pocket_tts.models.text_chunking import prepare_text_prompt
+
+        model = self.model
+        prepared, _ = prepare_text_prompt(
+            text,
+            model.pad_with_spaces_for_short_inputs,
+            model.remove_semicolons,
+            model.append_terminal_punctuation,
+            model.capitalize_first_letter,
+            model.replace_characters,
+        )
+        return (
+            len(model.flow_lm.conditioner.tokenizer.encode(prepared.strip()))
+            <= MAX_TOKEN_PER_CHUNK
+        )
+
+    def parts(self, text):
+        return split_text(text.strip(), self._fits)
+
     def render(self, text, speed=1.0):
+        chunks = [self.render_part(part, speed) for part in self.parts(text)]
+        if len(chunks) == 1:
+            return chunks[0]
+        return np.concatenate([audio for audio, _ in chunks]), self.model.sample_rate
+
+    def render_part(self, text, speed):
         rate = self.model.sample_rate
         audio = self.model.generate_audio(self.state, text).detach().cpu().numpy()
         if speed != 1 and audio.size:

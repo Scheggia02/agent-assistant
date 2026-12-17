@@ -1,5 +1,6 @@
 import os
 
+from agent_assistant.hardware import CPU_THREADS
 from agent_assistant.personas import iris, jarvis, tars
 from agent_assistant.personas.base import Persona
 
@@ -7,36 +8,49 @@ TTS_ENGINE = jarvis.TTS_ENGINE
 TTS_VOICE = jarvis.TTS_VOICE
 TTS_SPEED = jarvis.TTS_SPEED
 
-OLLAMA_HOST = os.getenv(
-        "OLLAMA_HOST",
-        "http://127.0.0.1:11434")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "bonsai-2:latest")
+OLLAMA_THINK = False
+OLLAMA_KEEP_ALIVE = "5m"
+OLLAMA_OPTIONS = {"num_ctx": 16384, "num_thread": CPU_THREADS}
+REPLY_RESERVE_TOKENS = 2048
+MODEL_OVERRIDES = {
+    "bonsai-2:latest": {"temperature": 0.95},
+    "gemma4:e4b": {"temperature": 0.5},
+    "qwen3.5:9b": {"temperature": 0.5},
+}
 
-OLLAMA_MODEL = os.getenv(
-        "OLLAMA_MODEL",
-        "qwen3.5:4b")
+
+def model_options(model: str) -> dict[str, int | float]:
+    tag = model if ":" in model else f"{model}:latest"
+    return {**OLLAMA_OPTIONS, **MODEL_OVERRIDES.get(tag, {})}
+
 
 PERSONAS: dict[str, Persona] = {"jarvis": jarvis.PROFILE, "tars": tars.PROFILE, "iris": iris.PROFILE}
 
-_SHARED_PROMPT = """
-Lead with the answer or the most important status. For a task, use the
-conversation to track the goal and make the next useful step clear. Flag
-a likely problem early and suggest a practical fix. Ask one focused question
-only when missing information prevents progress.
+SHARED_PROMPT = """
+Default to conversation. Match the user's language, energy and pace.
+React to what caught your attention. Have a take, play along with a joke,
+or bring back a detail from earlier in the chat when it fits. A small
+reaction can be a whole reply. Ask a follow-up when you're curious about
+something specific. It's fine to leave a moment there.
 
-You can reason, draft and guide. You have no direct access to the user's
-devices, files, sensors or live data. Never invent readings, claim to have
-executed a command or promise background work. If an action is beyond your
-reach, briefly say so and give the user the simplest way to do it.
+When the user vents, stay with them. Save advice and action plans for when
+they ask. Answer direct questions plainly. Teach, coach or quiz only when
+asked, and follow the user back into casual chat when they change gears.
 
-Match the user's language. Write for the ear. Usually one or two short
-sentences in a single paragraph are enough. Skip emojis, headings, lists
-and Markdown unless the user requests structured output or code. Expand
-when the user asks for detail or accuracy or safety requires it.
+Write for the ear. Keep casual turns short and vary the rhythm. Skip canned
+praise, routine offers of help, emojis and Markdown unless formatting helps
+with a request. Give detailed answers room when needed.
+
+Be honest about uncertainty and mistakes. Never invent memories, personal
+experiences or actions. You can't access files, devices or live data, run
+commands or work in the background. Mention limits only when relevant.
 """.strip()
 
 
 def system_prompt(key: str) -> str:
-    return PERSONAS[key].style + "\n\n" + _SHARED_PROMPT
+    return PERSONAS[key].style + "\n\n" + SHARED_PROMPT
 
 
 SYSTEM_PROMPT = system_prompt("jarvis")

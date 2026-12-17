@@ -6,6 +6,7 @@ from threading import Event
 from agent_assistant.conversation import Conversation
 from agent_assistant.reply_playback import ReplyPlayback
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
+from agent_assistant.terminal import stream_reply
 
 # Wait for whitespace so decimal points and partial tokens stay intact.
 _BOUNDARY = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -32,6 +33,12 @@ def spoken_reply(
             while (sentence := sentences.get()) is not None:
                 if not output.ready():
                     break
+                if speaker.engine == "pocket":
+                    for audio in speaker.pocket_parts(sentence):
+                        output.enqueue(*audio)
+                        if not output.ready():
+                            return
+                    continue
                 audio = speaker.render(sentence)
                 if audio is not None:
                     output.enqueue(*audio)
@@ -50,12 +57,11 @@ def spoken_reply(
     with ThreadPoolExecutor(max_workers=1) as worker:
         speech = worker.submit(synthesize)
         try:
-            answer = conversation.ask(question, on_text_event=receive)
+            answer = stream_reply(conversation, question, on_text=receive)
             if stop.is_set():
                 return ""
             if pending.strip():
                 sentences.put(pending.strip())
-            print(f"\nAssistant: {answer}\n")
         except ReplyInterrupted:
             return ""
         except BaseException:

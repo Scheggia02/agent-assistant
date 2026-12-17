@@ -25,9 +25,47 @@ class OllamaFlowTests(unittest.TestCase):
         with patch.dict(os.environ, clear=True):
             defaults = run_path(config.__file__)
             self.assertEqual(defaults["OLLAMA_HOST"], "http://127.0.0.1:11434")
+            self.assertEqual(defaults["OLLAMA_MODEL"], "bonsai-2:latest")
+            os.environ["OLLAMA_MODEL"] = "gemma4:e4b"
             os.environ["OLLAMA_HOST"] = "http://localhost:12345"
             custom = run_path(config.__file__)
+            self.assertEqual(custom["OLLAMA_MODEL"], "gemma4:e4b")
             self.assertEqual(custom["OLLAMA_HOST"], "http://localhost:12345")
+
+    def test_shared_rules_with_only_the_selected_style(self):
+        for key, persona in config.PERSONAS.items():
+            prompt = config.system_prompt(key)
+            self.assertEqual(prompt.count(config.SHARED_PROMPT), 1)
+            self.assertIn(persona.style, prompt)
+            for other in config.PERSONAS.values():
+                if other != persona:
+                    self.assertNotIn(other.style, prompt)
+
+    def test_model_options_for_text_and_voice(self):
+        reply = ChatResponse(message={"role": "assistant", "content": "OK"})
+        for model, temperature in [
+            ("bonsai-2:latest", 0.95),
+            ("gemma4:e4b", 0.5),
+            ("qwen3.5:9b", 0.5),
+        ]:
+            self.llm.model = model
+            self.chat.side_effect = [reply, iter([reply])]
+            for callback in (None, lambda _: None):
+                self.llm.chat([], on_text_event=callback)
+                request = self.chat.call_args.kwargs
+                self.assertFalse(request["think"])
+                self.assertEqual(request["keep_alive"], "5m")
+                self.assertEqual(
+                    request["options"],
+                    {
+                        "num_ctx": config.OLLAMA_OPTIONS["num_ctx"],
+                        "num_thread": CPU_THREADS,
+                        "temperature": temperature,
+                    },
+                )
+        self.assertEqual(
+            config.model_options("bonsai-2"), config.model_options("bonsai-2:latest")
+        )
 
     def test_failed_turn_preserves_error_and_prior_history_on_retry(self):
         error = ResponseError("Model missing", 404)
@@ -46,9 +84,12 @@ class OllamaFlowTests(unittest.TestCase):
         self.chat.assert_called_with(
             model="test-model",
             stream=False,
-            keep_alive="1m",
+            keep_alive="5m",
             think=False,
-            options={"num_ctx": 4096, "num_thread": CPU_THREADS},
+            options={
+                "num_ctx": config.OLLAMA_OPTIONS["num_ctx"],
+                "num_thread": CPU_THREADS,
+            },
             messages=[*history, {"role": "user", "content": "Retry"}],
         )
 
@@ -57,7 +98,9 @@ class OllamaFlowTests(unittest.TestCase):
             unused = OllamaClient("unused")
             unused.close()
             client.return_value.__enter__.return_value.generate.assert_not_called()
-            self.chat.return_value = iter([ChatResponse(message={"role": "assistant", "content": "OK"})])
+            self.chat.return_value = iter(
+                [ChatResponse(message={"role": "assistant", "content": "OK"})]
+            )
             self.llm.chat([], on_text_event=lambda _: None)
             self.llm.close()
             self.llm.close()
@@ -75,16 +118,26 @@ class OllamaFlowTests(unittest.TestCase):
             patch("sys.stderr", new_callable=StringIO) as errors,
             patch.object(self.llm.client, "close") as close,
         ):
-            client.return_value.__enter__.return_value.generate.side_effect = ConnectionError()
+            client.return_value.__enter__.return_value.generate.side_effect = (
+                ConnectionError()
+            )
             self.llm.close()
             close.assert_called_once()
             self.assertIn("Could not unload", errors.getvalue())
 
     def test_cli_cleanup_on_quit_eof_interrupt_and_failure(self):
-        for event in ("/quit", "/q", "/exit", EOFError(), KeyboardInterrupt(), RuntimeError()):
+        for event in (
+            "/quit",
+            "/q",
+            "/exit",
+            EOFError(),
+            KeyboardInterrupt(),
+            RuntimeError(),
+        ):
             with (
                 self.subTest(event=event),
                 patch("agent_assistant.main.SpeechRecognizer"),
+                patch("agent_assistant.main.SpeechSynthesizer"),
                 patch("agent_assistant.main.OllamaClient") as factory,
                 patch("builtins.input", side_effect=[event]),
                 patch("sys.stdout", new_callable=StringIO),
@@ -103,7 +156,10 @@ class OllamaFlowTests(unittest.TestCase):
             previous = signal.getsignal(sig)
             with (
                 patch("agent_assistant.main.OllamaClient") as factory,
-                patch("agent_assistant.main._start", side_effect=lambda _: signal.raise_signal(sig)),
+                patch(
+                    "agent_assistant.main._start",
+                    side_effect=lambda _, sig=sig: signal.raise_signal(sig),
+                ),
                 self.assertRaises(SystemExit) as exit_status,
             ):
                 main()
@@ -125,6 +181,7 @@ class OllamaFlowTests(unittest.TestCase):
     def test_cli_reports_failure_and_accepts_retry(self):
         with (
             patch("agent_assistant.main.SpeechRecognizer"),
+            patch("agent_assistant.main.SpeechSynthesizer"),
             patch("builtins.input", side_effect=["Hello", "Retry", "/quit"]),
             patch.object(
                 OllamaClient, "chat", side_effect=[ConnectionError("Offline"), "OK"]
