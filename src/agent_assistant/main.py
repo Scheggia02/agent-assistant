@@ -4,17 +4,25 @@ from threading import Event, Lock
 
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
+from sounddevice import PortAudioError
 
 from agent_assistant.audio import AudioRecorder
 from agent_assistant.audio_config import PUSH_TO_TALK_MIC, WAKE_MIC, WHISPER_THREADS
-from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, PERSONAS, SYSTEM_PROMPT, system_prompt
+from agent_assistant.config import (
+    OLLAMA_HOST,
+    OLLAMA_MODEL,
+    PERSONAS,
+    SYSTEM_PROMPT,
+    system_prompt,
+)
 from agent_assistant.conversation import Conversation
 from agent_assistant.hardware import whisper_backend
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.push_to_talk import voice_window
-from agent_assistant.speech_recognizer import SpeechRecognizer, selected_model
+from agent_assistant.speech_recognizer import TURBO_MODEL, SpeechRecognizer
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 from agent_assistant.spoken_reply import spoken_reply
+from agent_assistant.terminal import status, stream_reply
 from agent_assistant.voice_effects import EFFECTS
 from agent_assistant.wake import WakeListener
 
@@ -62,11 +70,9 @@ def _start(llm):
     audio_recorder = AudioRecorder(device=WAKE_MIC)
     backend = whisper_backend()
     gpu = backend != "CPU"
-    model = selected_model()
     precision = "float16" if gpu else "int8"
-    print(f"Whisper model: {model} | {backend} {precision} | {WHISPER_THREADS} CPU threads")
+    print(f"Whisper model: {TURBO_MODEL} | {backend} {precision} | {WHISPER_THREADS} CPU threads")
     speech_recognizer = SpeechRecognizer(
-        model_size=model,
         cpu_threads=WHISPER_THREADS,
         device="cuda" if gpu else "cpu",
         compute_type=precision,
@@ -88,16 +94,16 @@ def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
                 return
             try:
                 process(audio, stop, speech_confirmed)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - report worker failures to the CLI
                 if not stop.is_set():
                     print(f"Voice turn failed: {error}")
 
     def process(audio, stop, speech_confirmed):
-        print("Transcribing audio...")
-        # Wake capture already required a positive Silero speech detection.
-        text = speech_recognizer.transcribe(
-            audio_recorder.resample(audio), vad_filter=not speech_confirmed
-        )
+        with status("Transcribing..."):
+            # Wake capture already required a positive Silero speech detection.
+            text = speech_recognizer.transcribe(
+                audio_recorder.resample(audio), vad_filter=not speech_confirmed
+            )
         if stop.is_set():
             return
         if not text:
@@ -165,8 +171,6 @@ def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, spea
 
         if command.lower() == "/persona":
             key = " ".join(args).lower()
-            if key in {"iris mix", "tars mix"}:  # Previous preview commands
-                key = key.split()[0]
             if key not in PERSONAS:
                 for name, profile in PERSONAS.items():
                     marker = "*" if name == current else " "
@@ -194,7 +198,7 @@ def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, spea
                     continue
                 try:
                     wake.select_device(int(args[0]))
-                except Exception as error:
+                except (ValueError, OSError, RuntimeError, PortAudioError) as error:
                     print(f"Cannot select wake microphone: {error}")
                     continue
             wake.start()
@@ -232,8 +236,7 @@ def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, spea
 
         try:
             with turn:
-                response = conversation.ask(user_text)
-            print(f"\nAssistant: {response}\n")
+                stream_reply(conversation, user_text)
 
         except (
             ConnectionError,
