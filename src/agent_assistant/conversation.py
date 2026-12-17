@@ -25,6 +25,9 @@ class Conversation:
         self.store_message("assistant", answer)
         return answer
 
+    def set_system_prompt(self, prompt: str) -> None:
+        self.messages[0] = {"role": "system", "content": prompt}
+
     def reset(self):
         system_message = self.messages[0]
         self.messages = [system_message]

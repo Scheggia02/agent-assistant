@@ -1,7 +1,15 @@
 import os
+from pathlib import Path
 
 import numpy as np
 from faster_whisper import WhisperModel
+
+
+TURBO_DIR = Path(__file__).resolve().parents[2] / "models" / "whisper" / "large-v3-turbo"
+
+
+def selected_model():
+    return os.getenv("WHISPER_MODEL", "").strip() or "large-v3-turbo"
 
 
 class SpeechRecognizer:
@@ -25,8 +33,11 @@ class SpeechRecognizer:
             self._switch_to_cpu(error)
 
     def _load(self, device, compute_type):
+        model = self.model_size
+        if model == "large-v3-turbo" and (TURBO_DIR / "model.bin").is_file():
+            model = str(TURBO_DIR)
         return WhisperModel(
-            self.model_size,
+            model,
             device=device,
             compute_type=compute_type,
             cpu_threads=self.cpu_threads,
@@ -49,5 +60,32 @@ class SpeechRecognizer:
 
     def _decode(self, audio, vad_filter):
         # Whisper can raise during iteration, after yielding partial text.
-        segments, _ = self.model.transcribe(audio, beam_size=5, vad_filter=vad_filter)
-        return "".join(seg.text for seg in segments).strip()
+        # Keep the English trial comparable to medium.en without extra language detection.
+        options = {"language": "en"} if self.model_size == "large-v3-turbo" else {}
+        segments, info = self.model.transcribe(
+            audio, beam_size=5, vad_filter=vad_filter, **options
+        )
+        text = "".join(seg.text for seg in segments).strip()
+        if text or not vad_filter or info is None:
+            return text
+
+        if info.duration_after_vad == 0:
+            # One click can dominate the peak. Look for at least 100 ms of
+            # quieter signal in 20 ms frames, keeping VAD on even for the retry.
+            count = audio.size // 320
+            if count >= 5:
+                frames = audio[:count * 320].reshape(count, 320)
+                levels = np.sqrt(np.mean(frames ** 2, axis=1))
+                if np.count_nonzero(levels > 0.00008) >= 5:
+                    boosted = np.clip(audio * 8, -1.0, 1.0)
+                    segments, info = self.model.transcribe(
+                        boosted, beam_size=5, vad_filter=True, **options
+                    )
+                    text = "".join(seg.text for seg in segments).strip()
+                    if text:
+                        return text
+        if info.duration_after_vad == 0:
+            print("Speech filter found no voice. Check the push-to-talk mic and input level.")
+        else:
+            print(f"Speech filter kept {info.duration_after_vad:.2f}s but Whisper decoded no words.")
+        return ""

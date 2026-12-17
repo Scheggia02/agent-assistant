@@ -1,16 +1,17 @@
 import os
 import signal
-from threading import Lock
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
 
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
 from agent_assistant.audio import AudioRecorder
-from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, SYSTEM_PROMPT
+from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, PERSONAS, SYSTEM_PROMPT, system_prompt
 from agent_assistant.conversation import Conversation
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.push_to_talk import voice_window
-from agent_assistant.speech_recognizer import SpeechRecognizer
+from agent_assistant.speech_recognizer import SpeechRecognizer, selected_model
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 from agent_assistant.spoken_reply import spoken_reply
 from agent_assistant.wake import WakeListener
@@ -57,8 +58,10 @@ def _start(llm):
     audio_recorder = AudioRecorder(device=8)
     # The isolated ROCm launcher checks the HIP runtime before enabling this.
     rocm = os.getenv("WHISPER_ROCM") == "1"
+    model = selected_model()
+    print(f"Whisper model: {model}")
     speech_recognizer = SpeechRecognizer(
-        model_size="medium.en",
+        model_size=model,
         cpu_threads=10,
         device="cuda" if rocm else "cpu",
         compute_type="float16" if rocm else "int8",
@@ -68,43 +71,72 @@ def _start(llm):
 
 
 def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
-    def voice_turn(audio, *, speech_confirmed=False):
+    turn = Lock()
+    cancelled = Event()
+
+    def interrupt():
+        cancelled.set()
+
+    def voice_turn(audio, stop, speech_confirmed):
+        with turn:
+            if stop.is_set():
+                return
+            try:
+                process(audio, stop, speech_confirmed)
+            except Exception as error:
+                if not stop.is_set():
+                    print(f"Voice turn failed: {error}")
+
+    def process(audio, stop, speech_confirmed):
         print("Transcribing audio...")
         # Wake capture already required a positive Silero speech detection.
         text = speech_recognizer.transcribe(
             audio_recorder.resample(audio), vad_filter=not speech_confirmed
         )
+        if stop.is_set():
+            return
         if not text:
             duration = len(audio) / audio_recorder.sample_rate
             peak = abs(audio).max() if len(audio) else 0
             print(f"Whisper returned no text ({duration:.2f}s, peak {peak:.4f}).")
             return
         print(f"Transcription: {text}")
-        spoken_reply(conversation, text, speaker)
+        spoken_reply(conversation, text, speaker, stop)
 
-    turn = Lock()
+    # Both input modes can interrupt while this single worker owns inference.
+    def submit(audio, *, speech_confirmed=False):
+        nonlocal cancelled
+        interrupt()
+        cancelled = Event()
+        return worker.submit(voice_turn, audio, cancelled, speech_confirmed)
 
     def wake_turn(audio):
-        with turn:
-            if not wake.stop.is_set():
-                voice_turn(audio, speech_confirmed=True)
+        if not wake.stop.is_set():
+            return submit(audio, speech_confirmed=True)
 
-    wake = WakeListener(audio_recorder, wake_turn)
-    print('- Type /wake or /wake 9 to listen for "Hey Jarvis". /mute stops listening.')
+    wake = WakeListener(
+        audio_recorder, wake_turn, interrupt, playback=getattr(speaker, "playback", None)
+    )
+    print('- Type /wake or /wake 9 to listen for the selected name. /mute stops listening.')
     print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
     print("- Type /quit, /q to exit.")
     print("- Type /reset, /r to reset conversation.")
+    print("- Type /persona to choose Jarvis, TARS or Iris.")
     print(
         "- Type /voice or /v to open push-to-talk. Hold Space or the button to speak. Esc returns here.\n"
     )
 
-    try:
-        _chat_loop(conversation, audio_recorder, voice_turn, wake, turn)
-    finally:
-        wake.mute()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, speaker)
+        finally:
+            wake.mute()
+            interrupt()
 
 
-def _chat_loop(conversation, audio_recorder, voice_turn, wake, turn):
+def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, speaker):
+    current = "jarvis"
+    manual = AudioRecorder(device=7, sample_rate=audio_recorder.sample_rate)
     while True:
         user_text = input("You: ").strip()
 
@@ -116,6 +148,30 @@ def _chat_loop(conversation, audio_recorder, voice_turn, wake, turn):
             break
 
         command, *args = user_text.split()
+        if command.lower() == "/persona":
+            key = " ".join(args).lower()
+            if key in {"iris mix", "tars mix"}:  # Previous preview commands
+                key = key.split()[0]
+            if key not in PERSONAS:
+                for name, profile in PERSONAS.items():
+                    marker = "*" if name == current else " "
+                    print(f"{marker} /persona {name}  {profile.description}  ({profile.wake_phrase})")
+                continue
+            profile = PERSONAS[key]
+            if key != current:
+                interrupt()
+                with turn:
+                    try:
+                        speaker.select_voice(profile)
+                    except (OSError, ValueError) as error:
+                        print(f"Keeping {PERSONAS[current].name}. {error}")
+                        continue
+                    conversation.set_system_prompt(system_prompt(key))
+                    current = key
+                wake.set_persona(profile)
+            print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
+            continue
+
         if command.lower() == "/wake":
             if args:
                 if len(args) != 1 or not args[0].isdecimal():
@@ -140,11 +196,18 @@ def _chat_loop(conversation, audio_recorder, voice_turn, wake, turn):
             print("Conversation reset.")
             continue
 
-        if is_voice_input(user_text):
+        if is_voice_input(command):
+            if args:
+                if len(args) != 1 or not args[0].isdecimal():
+                    print("Use /v or /v followed by a microphone number.")
+                    continue
+                manual.device = int(args[0])
             resume = wake.active
             wake.mute()
             try:
-                voice_window(audio_recorder, voice_turn)
+                interrupt()
+                print(f"Push-to-talk mic {manual.device}. Use /v <number> to switch.")
+                voice_window(manual, submit, interrupt)
             except Exception as error:  # noqa: BLE001 - text chat must remain available
                 print(f"Voice input unavailable: {error}")
             finally:

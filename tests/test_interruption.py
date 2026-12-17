@@ -1,0 +1,176 @@
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from threading import Event
+from unittest.mock import Mock, patch
+
+import numpy as np
+from ollama import ChatResponse
+
+from agent_assistant.conversation import Conversation
+from agent_assistant.main import run_chat
+from agent_assistant.playback_reference import PlaybackReference
+from agent_assistant.ollama_client import OllamaClient
+from agent_assistant.speech_recognizer import selected_model
+from agent_assistant.speech_synthesizer import SpeechSynthesizer
+from agent_assistant.spoken_reply import spoken_reply
+from agent_assistant.wake import WakeListener
+
+
+class InterruptionTests(unittest.TestCase):
+    def test_delayed_echo_is_removed_without_erasing_second_voice(self):
+        ref = PlaybackReference()
+        rng = np.random.default_rng(42)
+        samples = rng.normal(0, 0.05, 12000).astype(np.float32)
+        voice = rng.integers(-800, 800, size=1280, dtype=np.int16)
+        ref.begin(samples, 16000)
+        ref.position = 10000
+        echo = ((samples[7300:8580] + 0.4 * samples[7260:8540]) * 32767).astype(np.int16)
+        mixed = voice + echo
+        self.assertLess(np.std(ref.suppress(echo)), 20)
+        self.assertLess(np.std(ref.suppress(mixed) - voice), 60)
+        np.testing.assert_array_equal(ref.suppress(voice), voice)
+        ref.end()
+        self.assertIs(ref.suppress(mixed), mixed)
+
+    def test_wake_detector_uses_filtered_pcm_during_playback(self):
+        ref = PlaybackReference()
+        rng = np.random.default_rng(8)
+        samples = rng.normal(0, 0.03, 6000).astype(np.float32)
+        ref.begin(samples, 16000)
+        ref.position = 6000
+        wake = WakeListener(Mock(), Mock(), playback=ref)
+        wake.detector = Mock()
+        wake.detector.predict.return_value = {"hey_jarvis": 0.0}
+        pcm = (samples[4000:5280] * 32767).astype(np.int16)
+        wake._stream = Mock(return_value=nullcontext())
+        wake._frames = Mock(return_value=[(samples, pcm)])
+        self.assertFalse(wake._wait())
+        self.assertLess(np.std(wake.detector.predict.call_args.args[0]), 2)
+        ref.end()
+        self.assertFalse(wake._wait())
+        self.assertIs(wake.detector.predict.call_args.args[0], pcm)
+
+    def test_playback_reference_released_on_output_error(self):
+        speaker = SpeechSynthesizer(engine="piper")
+        def fail(samples, rate, stop, playback):
+            self.assertTrue(playback.active)
+            raise OSError("no output")
+        with (
+            patch.object(speaker, "_piper", return_value=(np.ones(22050), 22050)),
+            patch.object(speaker, "_play", fail),
+            self.assertRaises(OSError),
+        ):
+            speaker.speak("test", stop=Event())
+        self.assertFalse(speaker.playback.active)
+
+    def test_turbo_default_and_override(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(selected_model(), "large-v3-turbo")
+            os.environ["WHISPER_MODEL"] = "medium.en"
+            self.assertEqual(selected_model(), "medium.en")
+
+    @patch("agent_assistant.speech_synthesizer.sd.OutputStream")
+    def test_active_playback_aborts(self, output):
+        stop = Event()
+        started = Event()
+        stream = output.return_value
+        stream.__enter__.side_effect = lambda: (started.set(), stream)[1]
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(SpeechSynthesizer._play, np.ones(512), 22050, stop)
+            try:
+                self.assertTrue(started.wait(2))
+                data = np.zeros((128, 1))
+                output.call_args.kwargs["callback"](data, 128, None, None)
+                self.assertTrue(data.all())
+            finally:
+                stop.set()
+            result.result(2)
+        stream.abort.assert_called_once()
+
+    @patch("agent_assistant.speech_synthesizer.sd.OutputStream")
+    def test_cancel_during_render_never_starts_playback(self, output):
+        speaker = SpeechSynthesizer(engine="piper")
+        stop = Event()
+
+        def render(text):
+            stop.set()
+            return np.ones(512), 22050
+
+        with patch.object(speaker, "_piper", render):
+            speaker.speak("Hello.", stop=stop)
+        output.assert_not_called()
+
+    def test_interrupt_closes_stream_and_skips_queued_sentences(self):
+        stop, started, closed = Event(), Event(), Event()
+        llm = OllamaClient("test")
+        self.addCleanup(llm.client.close)
+        conversation = Conversation(llm, "system")
+        speaker = Mock()
+
+        def speak(text, *, stop):
+            started.set()
+            self.assertTrue(stop.wait(2))
+
+        def chunks():
+            try:
+                yield ChatResponse(message={"role": "assistant", "content": "One. Two. "})
+                self.assertTrue(started.wait(2))
+                stop.set()
+                yield ChatResponse(message={"role": "assistant", "content": "Three."})
+                self.fail("stream kept generating")
+            finally:
+                closed.set()
+
+        speaker.speak.side_effect = speak
+        with patch.object(llm.client, "chat", return_value=chunks()):
+            spoken_reply(conversation, "Hello", speaker, stop)
+        self.assertTrue(closed.is_set())
+        speaker.speak.assert_called_once_with("One.", stop=stop)
+        self.assertEqual(len(conversation.messages), 1)
+
+    def test_wake_listener_interrupts_before_each_cue(self):
+        actions = []
+        wake = WakeListener(Mock(), lambda audio: actions.append("submit"),
+                            lambda: actions.append("interrupt"))
+        wake.detector = Mock()
+        wake._wait = Mock(side_effect=[True, True, False])
+        wake._cue = lambda: actions.append("cue")
+        wake._capture = lambda: np.ones(16)
+        wake._listen()
+        self.assertEqual(actions, ["interrupt", "cue", "submit"] * 2)
+
+    def test_second_wake_interrupts_before_recording_next_request(self):
+        started = Event()
+        calls = []
+        recognizer = Mock()
+        recognizer.transcribe.side_effect = ["first", "next"]
+
+        def reply(chat, text, speaker, stop):
+            calls.append(text)
+            if text == "first":
+                started.set()
+                stop.wait(2)
+
+        def commands(prompt):
+            if calls:
+                return "/quit"
+            listener = factory.return_value
+            listener.stop.is_set.return_value = False
+            send, interrupt = factory.call_args.args[1:]
+            first = send(np.ones(16))
+            self.assertTrue(started.wait(1))
+            self.assertFalse(first.done())
+            interrupt()
+            first.result(1)
+            send(np.ones(16)).result(1)
+            return "/quit"
+
+        with (
+            patch("agent_assistant.main.WakeListener") as factory,
+            patch("agent_assistant.main.spoken_reply", reply),
+            patch("builtins.input", commands),
+        ):
+            run_chat(Mock(), Mock(), recognizer, Mock())
+        self.assertEqual(calls, ["first", "next"])

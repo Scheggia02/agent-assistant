@@ -1,4 +1,5 @@
 import os
+import signal
 import unittest
 from io import StringIO
 from runpy import run_path
@@ -44,11 +45,68 @@ class OllamaFlowTests(unittest.TestCase):
         self.chat.assert_called_with(
             model="test-model",
             stream=False,
-            keep_alive="30m",
+            keep_alive="1m",
             think=False,
             options={"num_ctx": 4096, "num_thread": 10},
             messages=[*history, {"role": "user", "content": "Retry"}],
         )
+
+    def test_close_only_unloads_a_used_model_once(self):
+        with patch("agent_assistant.ollama_client.Client") as client:
+            unused = OllamaClient("unused")
+            unused.close()
+            client.return_value.__enter__.return_value.generate.assert_not_called()
+            self.chat.return_value = iter([ChatResponse(message={"role": "assistant", "content": "OK"})])
+            self.llm.chat([], on_text=lambda _: None)
+            self.llm.close()
+            self.llm.close()
+            client.assert_called_with(host="http://127.0.0.1:11434", timeout=3.0)
+            client.return_value.__enter__.return_value.generate.assert_called_once_with(
+                model="test-model", keep_alive=0, stream=False
+            )
+
+    def test_unload_error_does_not_break_shutdown(self):
+        self.chat.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.llm.chat([])
+        with (
+            patch("agent_assistant.ollama_client.Client") as client,
+            patch("sys.stderr", new_callable=StringIO) as errors,
+            patch.object(self.llm.client, "close") as close,
+        ):
+            client.return_value.__enter__.return_value.generate.side_effect = ConnectionError()
+            self.llm.close()
+            close.assert_called_once()
+            self.assertIn("Could not unload", errors.getvalue())
+
+    def test_cli_cleanup_on_quit_eof_interrupt_and_failure(self):
+        for event in ("/quit", "/q", "/exit", EOFError(), KeyboardInterrupt(), RuntimeError()):
+            with (
+                self.subTest(event=event),
+                patch("agent_assistant.main.SpeechRecognizer"),
+                patch("agent_assistant.main.OllamaClient") as factory,
+                patch("builtins.input", side_effect=[event]),
+                patch("sys.stdout", new_callable=StringIO),
+            ):
+                if isinstance(event, RuntimeError):
+                    with self.assertRaises(RuntimeError):
+                        main()
+                else:
+                    main()
+                factory.return_value.close.assert_called_once()
+
+    def test_termination_signals_unwind_and_restore_handlers(self):
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            previous = signal.getsignal(sig)
+            with (
+                patch("agent_assistant.main.OllamaClient") as factory,
+                patch("agent_assistant.main._start", side_effect=lambda _: signal.raise_signal(sig)),
+                self.assertRaises(SystemExit) as exit_status,
+            ):
+                main()
+            self.assertEqual(exit_status.exception.code, 128 + sig)
+            factory.return_value.close.assert_called_once()
+            self.assertEqual(signal.getsignal(sig), previous)
 
     def test_empty_replies_do_not_enter_history(self):
         history = self.conversation.messages.copy()

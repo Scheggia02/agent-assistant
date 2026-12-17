@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from threading import Event
 
 import emoji
 import numpy as np
@@ -8,7 +9,8 @@ from kokoro_onnx import Kokoro
 from piper_tts import PiperVoice, SynthesisConfig
 from scipy.signal import butter, sosfilt
 
-from agent_assistant.config import TTS_ENGINE, TTS_SPEED, TTS_VOICE
+from agent_assistant.config import Persona, TTS_ENGINE, TTS_SPEED, TTS_VOICE
+from agent_assistant.playback_reference import PlaybackReference
 
 class PiperEngine:
     @staticmethod
@@ -73,20 +75,80 @@ class SpeechSynthesizer:
         self.model_dir = model_dir or Path("models") / engine
         self.model: Kokoro | PiperVoice | None = None
 
-        #Load engine on startup
+        self.playback = PlaybackReference()
+        self._blend = ()
+        self._style = None
 
 
-    def speak(self, text: str) -> None:
+    def select_voice(self, profile: Persona) -> None:
+        """Keep the live echo reference and reuse Kokoro across voice changes."""
+        directory = Path("models") / profile.engine
+        if profile.engine == "kokoro":
+            files = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+        else:
+            name = profile.voice or "en_GB-jarvis-high"
+            files = (f"{name}.onnx", f"{name}.onnx.json")
+        for filename in files:
+            if not (directory / filename).is_file():
+                raise FileNotFoundError(f"Missing {directory / filename}. See README.md.")
+        if self.engine != profile.engine or self.model_dir != directory or (
+            profile.engine == "piper" and self.voice != profile.voice
+        ):
+            self.model = None
+        self._blend = profile.blend
+        self._style = None
+        self.model_dir = directory
+        self.engine, self.voice, self.speed = profile.engine, profile.voice, profile.speed
+
+    def speak(self, text: str, *, stop: Event | None = None) -> None:
         # Leave the displayed reply and conversation history untouched.
-        text = " ".join(emoji.replace_emoji(text, replace=" ").split())
+        text = emoji.replace_emoji(text, replace=" ").replace("*", " ")
+        text = " ".join(text.split())
         text = re.sub(r" +([,.;:!?])", r"\1", text)
-        if not text:
+        if not text or (stop is not None and stop.is_set()):
             return
 
         render = self._piper if self.engine == "piper" else self._kokoro
         samples, rate = render(text)
-        if samples.size:
+        if not samples.size:
+            return
+        if stop is None:
             sd.play(samples, samplerate=rate, blocking=True)
+        elif not stop.is_set():
+            samples = samples.reshape(-1)
+            self.playback.begin(samples, rate)
+            try:
+                self._play(samples, rate, stop, self.playback)
+            finally:
+                self.playback.end()
+
+    @staticmethod
+    def _play(samples, rate, stop, playback=None):
+        # A dedicated stream lets us abort speech without stopping the wake tone.
+        finished = Event()
+        position = 0
+
+        def fill(out, frames, timing, status):
+            nonlocal position
+            out.fill(0)
+            if stop.is_set():
+                raise sd.CallbackAbort
+            chunk = samples[position:position + frames]
+            out[:len(chunk), 0] = chunk
+            position += len(chunk)
+            if playback is not None:
+                playback.position = position
+            if position == len(samples):
+                raise sd.CallbackStop
+
+        with sd.OutputStream(
+            samplerate=rate, channels=1, dtype="float32",
+            callback=fill, finished_callback=finished.set,
+        ) as stream:
+            while not finished.wait(0.01):
+                if stop.is_set():
+                    stream.abort()
+                    break
 
     def _piper(self, text):
         if self.model is None:
@@ -135,4 +197,19 @@ class SpeechSynthesizer:
 
         voice = self.voice or "bm_lewis"
         lang = "en-us" if voice.startswith("a") else "en-gb"
-        return self.model.create(text, voice=voice, lang=lang, speed=self.speed)
+        speed = self.speed
+        if self._blend:
+            if self._style is None:
+                self._style = sum(
+                    self.model.get_voice_style(name) * weight
+                    for name, weight in self._blend
+                )
+            voice = self._style
+            # Light pacing changes per streamed sentence, without spoken tags.
+            if text.endswith("?"):
+                speed += 0.05
+            elif text.endswith("!"):
+                speed += 0.07
+            elif len(text.split()) <= 5:
+                speed -= 0.04
+        return self.model.create(text, voice=voice, lang=lang, speed=speed)

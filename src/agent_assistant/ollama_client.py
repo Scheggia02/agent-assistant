@@ -43,10 +43,15 @@ class OllamaClient:
             answer = (response.message.content or "").strip()
         else:
             parts = []
-            for chunk in response:
-                if text := chunk.message.content:
-                    parts.append(text)
-                    on_text(text)
+            try:
+                for chunk in response:
+                    if text := chunk.message.content:
+                        parts.append(text)
+                        on_text(text)
+            finally:
+                # Close Ollama's HTTP generator on interruption as well as completion.
+                if close := getattr(response, "close", None):
+                    close()
             answer = "".join(parts).strip()
 
         if not answer:

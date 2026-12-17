@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 from agent_assistant.audio import AudioRecorder
+from agent_assistant.config import PERSONAS
 from agent_assistant.main import run_chat
 from agent_assistant.wake import FRAME_MS, SILENCE_MS, WakeListener
 
@@ -17,6 +18,24 @@ class WakeTests(unittest.TestCase):
         self.wake._stream = MagicMock()
         self.wake._cue = Mock()
         self.frame = (np.ones(3840, dtype=np.float32), np.zeros(1280, dtype=np.int16))
+
+    def test_switch_restarts_active_listener_on_same_mic(self):
+        self.wake.device = 7
+        old = self.wake.thread = Mock()
+        old.is_alive.return_value = True
+        with patch.object(self.wake, "start") as start:
+            self.wake.set_persona(PERSONAS["iris"])
+            old.join.assert_called_once()
+            start.assert_called_once()
+        self.assertEqual(self.wake.device, 7)
+        self.assertIsNone(self.wake.detector)
+        self.assertEqual(self.wake.profile.wake_phrase, "Hey Iris")
+
+    def test_switch_while_muted_stays_muted(self):
+        with patch.object(self.wake, "start") as start:
+            self.wake.set_persona(PERSONAS["tars"])
+            start.assert_not_called()
+        self.assertEqual(self.wake.profile.wake_phrase, "Hey TARS")
 
     @patch("agent_assistant.wake.sd.InputStream")
     def test_native_callback_buffers_are_copied_and_reframed(self, stream):
@@ -52,6 +71,20 @@ class WakeTests(unittest.TestCase):
         stream.return_value.__exit__.assert_called_once()
         self.send.assert_not_called()
 
+    def test_only_playback_accepts_weaker_matches(self):
+        playback = self.wake.playback = Mock()
+        playback.suppress.side_effect = lambda pcm: pcm
+        for active, scores, expected in [
+            (False, [0.43], False), (True, [0.43], True),
+            (False, [0.25, 0.26], False), (True, [0.25, 0.26], True),
+            (True, [0.35, 0.01], False),
+        ]:
+            with self.subTest(active=active, scores=scores):
+                playback.active = active
+                self.wake._frames = Mock(return_value=[self.frame] * len(scores))
+                self.wake.detector.predict.side_effect = [{"hey_jarvis": x} for x in scores]
+                self.assertEqual(self.wake._wait(), expected)
+
     def test_sustained_match_but_not_one_weak_spike(self):
         self.wake._frames = Mock(return_value=[self.frame] * 4)
         predict = self.wake.detector.predict
@@ -85,7 +118,7 @@ class WakeTests(unittest.TestCase):
             "/wake 9", "/mute", "/wake", "/q"
         ]):
             from agent_assistant.main import _chat_loop
-            _chat_loop(Mock(), recorder, Mock(), wake, Mock())
+            _chat_loop(Mock(), recorder, Mock(), wake, Mock(), Mock(), Mock())
             self.assertEqual(wake.start.call_count, 2)
         with wake._stream():
             self.assertEqual(sd.InputStream.call_args.kwargs["device"], 9)
@@ -112,10 +145,25 @@ class WakeTests(unittest.TestCase):
         self.send.assert_called_once()
         self.assertEqual(self.wake._wait.call_count, 2)
 
-    def test_continuous_speech_stops_at_thirty_seconds(self):
-        self.wake._frames = Mock(return_value=[self.frame] * 376)
+    def test_pause_then_quieter_speech_stays_in_one_turn(self):
+        scores = [0.8] + [0.0] * 15 + [0.3] * 20 + [0.0] * 18
+        self.wake._frames = Mock(return_value=[self.frame] * len(scores))
+        self.wake.vad.predict.side_effect = scores
+        audio = self.wake._capture()
+        self.assertEqual(len(audio), len(scores) * 3840)
+
+    def test_weak_background_does_not_start_recording(self):
+        self.wake._frames = Mock(return_value=[self.frame] * 51)
+        self.wake.vad.predict.return_value = 0.3
+        self.assertIsNone(self.wake._capture())
+
+    def test_continuous_speech_never_submits_partial_request(self):
+        self.wake._wait = Mock(side_effect=[True, False])
+        self.wake._frames = Mock(return_value=[self.frame] * 751)
         self.wake.vad.predict.return_value = 1
-        self.assertEqual(len(self.wake._capture()), 30 * 48000)
+        self.wake._listen()
+        self.assertEqual(self.wake.vad.predict.call_count, 750)
+        self.send.assert_not_called()
 
     def test_no_speech_times_out(self):
         self.wake._frames = Mock(return_value=[self.frame] * 51)

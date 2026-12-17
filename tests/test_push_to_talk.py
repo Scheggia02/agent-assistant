@@ -22,21 +22,13 @@ class PushToTalkTests(unittest.TestCase):
         self.events = {}
         tk["tkinter"].Label.return_value.bind.side_effect = self.events.__setitem__
         self.received = []
-        from concurrent.futures import Future
-
-        pool = self.enterContext(
-            patch("agent_assistant.push_to_talk.ThreadPoolExecutor")
-        )
-
-        def submit(fn, audio):
-            result = Future()
-            result.set_result(fn(audio))
-            return result
-
-        pool.return_value.__enter__.return_value.submit.side_effect = submit
+        self.interrupt = Mock()
+        self.pending = Mock()
+        self.pending.done.return_value = False
 
         def receive(audio):
             self.received.append(audio)
+            return self.pending
 
         self.receive = receive
         self.window.bind.side_effect = self.events.__setitem__
@@ -58,10 +50,10 @@ class PushToTalkTests(unittest.TestCase):
                     self.events[event](None)
 
         self.window.mainloop.side_effect = simulate
-        voice_window(AudioRecorder(8), self.receive)
+        voice_window(AudioRecorder(8), self.receive, self.interrupt)
         return self.received[-1] if self.received else np.array([])
 
-    def test_two_turns_one_window_and_busy_guard(self):
+    def test_space_interrupts_outstanding_mouse_reply(self):
         self.run_events(
             "<ButtonPress-1>",
             "audio",
@@ -77,6 +69,7 @@ class PushToTalkTests(unittest.TestCase):
         )
         self.assertEqual([x.size for x in self.received], [4800, 9600])
         self.assertEqual(self.stream.call_count, 2)
+        self.assertEqual(self.interrupt.call_count, 3)  # two presses and exit
         self.window.destroy.assert_called_once()
 
     def test_hold_beyond_five_seconds_and_autorepeat(self):

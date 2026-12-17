@@ -1,18 +1,16 @@
 """Focused push-to-talk session with one turn in flight at a time."""
 
-from concurrent.futures import ThreadPoolExecutor
-
 import numpy as np
 import sounddevice as sd
 
 from agent_assistant.audio import AudioRecorder
 
 
-def voice_window(recorder: AudioRecorder, on_audio) -> None:
+def voice_window(recorder: AudioRecorder, submit, interrupt) -> None:
     import tkinter as tk
 
     window = tk.Tk()
-    window.title("Jarvis")
+    window.title(f"Jarvis · Mic {recorder.device}")
     window.resizable(False, False)
     window.configure(bg="#14191f", padx=20, pady=18)
     button = tk.Label(
@@ -43,16 +41,6 @@ def voice_window(recorder: AudioRecorder, on_audio) -> None:
     def ready():
         button.configure(text="Hold to talk", bg="#91ebc9", cursor="hand2")
 
-    def check_reply():
-        nonlocal job
-        if not job.done():
-            window.after(50, check_reply)
-            return
-        if error := job.exception():
-            print(f"Voice turn failed: {error}")
-        job = None
-        ready()
-
     def stop(send=False):
         nonlocal stream, source, pending, job
         if pending is not None:
@@ -66,21 +54,29 @@ def voice_window(recorder: AudioRecorder, on_audio) -> None:
             stream = source = None
             ready()
         if send and frames:
-            button.configure(text="Responding…", bg="#bdc9df", cursor="watch")
-            job = pool.submit(on_audio, np.concatenate(frames))
+            job = submit(np.concatenate(frames))
+            button.configure(text="Hold to interrupt", bg="#bdc9df", cursor="hand2")
+
+            def check_reply(current=job):
+                if current is not job or stream is not None:
+                    return
+                if current.done():
+                    ready()
+                else:
+                    window.after(50, check_reply)
+
             window.after(50, check_reply)
         frames.clear()
 
     def start(control):
         nonlocal pending, stream, source
-        if job is not None:
-            return
         # X11 can emit paired release/press events for key repeats.
         if pending is not None and source == control:
             window.after_cancel(pending)
             pending = None
         if stream is not None:
             return
+        interrupt()
         try:
             stream = sd.InputStream(
                 device=recorder.device,
@@ -117,9 +113,9 @@ def voice_window(recorder: AudioRecorder, on_audio) -> None:
     window.bind("<Escape>", lambda event: window.quit())
     window.protocol("WM_DELETE_WINDOW", window.quit)
     window.after_idle(window.focus_set)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        try:
-            window.mainloop()
-        finally:
-            stop()
-            window.destroy()
+    try:
+        window.mainloop()
+    finally:
+        stop()
+        interrupt()
+        window.destroy()
