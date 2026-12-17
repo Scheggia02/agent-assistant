@@ -4,12 +4,10 @@ cd "$(dirname "$0")/.."
 mkdir -p models/wake
 cd models/wake
 base=https://github.com/dscripka/openWakeWord/releases/download/v0.5.1
-for file in embedding_model melspectrogram silero_vad hey_jarvis_v0.1; do
-    if [[ ! -s "$file.onnx" ]]; then
-        curl -fsSL "$base/$file.onnx" -o "$file.part"
-        mv "$file.part" "$file.onnx"
-    fi
-done
+if [[ ! -s silero_vad.onnx ]]; then
+    curl -fsSL "$base/silero_vad.onnx" -o silero_vad.part
+    mv silero_vad.part silero_vad.onnx
+fi
 model=sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT

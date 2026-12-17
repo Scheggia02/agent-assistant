@@ -8,12 +8,12 @@ from time import perf_counter
 
 import numpy as np
 
-from agent_assistant.audio_config import WHISPER_THREADS
+from agent_assistant.audio_config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
 from agent_assistant.hardware import prepare_runtime, whisper_backend
 
 
 def benchmark(device, audio):
-    from agent_assistant.speech_recognizer import SpeechRecognizer, selected_model
+    from agent_assistant.speech_recognizer import SpeechRecognizer
 
     gpu = device == "cuda"  # CTranslate2's HIP build uses the CUDA API name.
     precision = "float16" if gpu else "int8"
@@ -21,7 +21,6 @@ def benchmark(device, audio):
     if gpu:
         label = "CUDA FP16" if sys.platform == "win32" else "ROCm FP16"
     recognizer = SpeechRecognizer(
-        selected_model(),
         device=device,
         compute_type=precision,
         cpu_threads=WHISPER_THREADS,
@@ -46,21 +45,21 @@ def benchmark(device, audio):
 def main():
     if sys.platform == "win32":
         prepare_runtime()
-    from agent_assistant.speech_recognizer import selected_model
+    from agent_assistant.speech_recognizer import TURBO_MODEL
 
     if len(sys.argv) > 1:
         benchmark(sys.argv[1], np.frombuffer(sys.stdin.buffer.read(), dtype=np.float32))
         return
 
-    from piper_tts import PiperVoice
-    from scipy.signal import resample_poly
+    from agent_assistant.audio import resample_speech
+    from agent_assistant.pocket import PocketEngine
 
-    voice = PiperVoice.load("models/piper/en_GB-jarvis-high.onnx")
     question = "What is the capital of Italy?"
-    samples = np.concatenate([c.audio_float_array for c in voice.synthesize(question)])
-    audio = resample_poly(samples, 16000, voice.config.sample_rate)
-    data = np.pad(audio, (3200, 15360)).astype(np.float32).tobytes()
-    print(f"{selected_model()} | {len(data) / 64000:.2f}s | {question}", flush=True)
+    samples, rate = PocketEngine(MODEL_ROOT / "pocket", "alba").render(question)
+    audio = resample_speech(samples, rate)
+    audio = np.pad(audio, (3200, 15360)).astype(np.float32)
+    data = audio.tobytes()
+    print(f"{TURBO_MODEL} | {len(audio) / SPEECH_HZ:.2f}s | {question}", flush=True)
     subprocess.run([sys.executable, __file__, "cpu"], input=data, check=True)
     if sys.platform == "win32":
         if whisper_backend() == "CUDA":
