@@ -54,15 +54,14 @@ class InterruptionTests(unittest.TestCase):
 
     def test_playback_reference_released_on_output_error(self):
         speaker = SpeechSynthesizer(engine="piper")
-        def fail(samples, rate, stop, playback):
-            self.assertTrue(playback.active)
-            raise OSError("no output")
         with (
             patch.object(speaker, "_piper", return_value=(np.ones(22050), 22050)),
-            patch.object(speaker, "_play", fail),
-            self.assertRaises(OSError),
+            patch("agent_assistant.reply_playback.sd.OutputStream") as stream,
+            self.assertRaisesRegex(OSError, "no output"),
         ):
+            stream.return_value.start.side_effect = OSError("no output")
             speaker.speak("test", stop=Event())
+        stream.return_value.close.assert_called_once()
         self.assertFalse(speaker.playback.active)
 
     def test_turbo_default_and_override(self):
@@ -76,9 +75,11 @@ class InterruptionTests(unittest.TestCase):
         stop = Event()
         started = Event()
         stream = output.return_value
-        stream.__enter__.side_effect = lambda: (started.set(), stream)[1]
+        stream.start.side_effect = started.set
+        speaker = SpeechSynthesizer(engine="piper")
+        speaker.render = Mock(return_value=(np.ones(512), 22050))
         with ThreadPoolExecutor(1) as pool:
-            result = pool.submit(SpeechSynthesizer._play, np.ones(512), 22050, stop)
+            result = pool.submit(speaker.speak, "Test", stop=stop)
             try:
                 self.assertTrue(started.wait(2))
                 data = np.zeros((128, 1))
@@ -109,7 +110,7 @@ class InterruptionTests(unittest.TestCase):
         conversation = Conversation(llm, "system")
         speaker = Mock()
 
-        def speak(text, *, stop):
+        def render(text):
             started.set()
             self.assertTrue(stop.wait(2))
 
@@ -123,11 +124,11 @@ class InterruptionTests(unittest.TestCase):
             finally:
                 closed.set()
 
-        speaker.speak.side_effect = speak
+        speaker.render.side_effect = render
         with patch.object(llm.client, "chat", return_value=chunks()):
             spoken_reply(conversation, "Hello", speaker, stop)
         self.assertTrue(closed.is_set())
-        speaker.speak.assert_called_once_with("One.", stop=stop)
+        speaker.render.assert_called_once_with("One.")
         self.assertEqual(len(conversation.messages), 1)
 
     def test_wake_listener_interrupts_before_each_cue(self):

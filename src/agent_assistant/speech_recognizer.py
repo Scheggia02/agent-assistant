@@ -1,15 +1,35 @@
 import os
-from pathlib import Path
 
 import numpy as np
 from faster_whisper import WhisperModel
 
+from .audio_config import MODEL_ROOT, SPEECH_HZ
 
-TURBO_DIR = Path(__file__).resolve().parents[2] / "models" / "whisper" / "large-v3-turbo"
+TURBO_MODEL = "large-v3-turbo"
+TURBO_DIR = MODEL_ROOT / "whisper" / TURBO_MODEL
+TURBO_LANGUAGE = "en"
+BEAM_SIZE = 5
+STANDALONE_THREADS = 4
+
+# Retry only when the speech filter discarded sustained, quiet input.
+RETRY_FRAME_MS = 20
+RETRY_MIN_FRAMES = 5
+RETRY_MIN_RMS = 0.00008
+RETRY_GAIN = 8
+
+
+def _has_quiet_signal(audio):
+    size = SPEECH_HZ * RETRY_FRAME_MS // 1000
+    count = audio.size // size
+    if count < RETRY_MIN_FRAMES:
+        return False
+    frames = audio[: count * size].reshape(count, size)
+    levels = np.sqrt(np.mean(frames**2, axis=1))
+    return np.count_nonzero(levels > RETRY_MIN_RMS) >= RETRY_MIN_FRAMES
 
 
 def selected_model():
-    return os.getenv("WHISPER_MODEL", "").strip() or "large-v3-turbo"
+    return os.getenv("WHISPER_MODEL", "").strip() or TURBO_MODEL
 
 
 class SpeechRecognizer:
@@ -18,7 +38,7 @@ class SpeechRecognizer:
         model_size: str = "small",
         device: str = "cpu",
         compute_type: str = "int8",
-        cpu_threads: int = 4,
+        cpu_threads: int = STANDALONE_THREADS,
         *,
         cpu_fallback: bool = False,
     ):
@@ -34,7 +54,7 @@ class SpeechRecognizer:
 
     def _load(self, device, compute_type):
         model = self.model_size
-        if model == "large-v3-turbo" and (TURBO_DIR / "model.bin").is_file():
+        if model == TURBO_MODEL and (TURBO_DIR / "model.bin").is_file():
             model = str(TURBO_DIR)
         return WhisperModel(
             model,
@@ -59,33 +79,29 @@ class SpeechRecognizer:
         return self._decode(audio, vad_filter)
 
     def _decode(self, audio, vad_filter):
-        # Whisper can raise during iteration, after yielding partial text.
-        # Keep the English trial comparable to medium.en without extra language detection.
-        options = {"language": "en"} if self.model_size == "large-v3-turbo" else {}
-        segments, info = self.model.transcribe(
-            audio, beam_size=5, vad_filter=vad_filter, **options
-        )
-        text = "".join(seg.text for seg in segments).strip()
+        options = {"beam_size": BEAM_SIZE, "vad_filter": vad_filter}
+        if self.model_size == TURBO_MODEL:
+            options["language"] = TURBO_LANGUAGE
+
+        def decode(samples):
+            segments, info = self.model.transcribe(samples, **options)
+            return "".join(seg.text for seg in segments).strip(), info
+
+        text, info = decode(audio)
         if text or not vad_filter or info is None:
             return text
 
+        if info.duration_after_vad == 0 and _has_quiet_signal(audio):
+            text, info = decode(np.clip(audio * RETRY_GAIN, -1.0, 1.0))
+            if text or info is None:
+                return text
+
         if info.duration_after_vad == 0:
-            # One click can dominate the peak. Look for at least 100 ms of
-            # quieter signal in 20 ms frames, keeping VAD on even for the retry.
-            count = audio.size // 320
-            if count >= 5:
-                frames = audio[:count * 320].reshape(count, 320)
-                levels = np.sqrt(np.mean(frames ** 2, axis=1))
-                if np.count_nonzero(levels > 0.00008) >= 5:
-                    boosted = np.clip(audio * 8, -1.0, 1.0)
-                    segments, info = self.model.transcribe(
-                        boosted, beam_size=5, vad_filter=True, **options
-                    )
-                    text = "".join(seg.text for seg in segments).strip()
-                    if text:
-                        return text
-        if info.duration_after_vad == 0:
-            print("Speech filter found no voice. Check the push-to-talk mic and input level.")
+            print(
+                "Speech filter found no voice. Check the push-to-talk mic and input level."
+            )
         else:
-            print(f"Speech filter kept {info.duration_after_vad:.2f}s but Whisper decoded no words.")
+            print(
+                f"Speech filter kept {info.duration_after_vad:.2f}s but Whisper decoded no words."
+            )
         return ""

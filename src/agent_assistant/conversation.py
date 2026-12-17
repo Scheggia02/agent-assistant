@@ -12,13 +12,13 @@ class Conversation:
             }
         )
 
-    def ask(self, user_text: str, on_text=None) -> str:
+    def ask(self, user_text: str, on_text_event=None) -> str:
         user_message = {"role": "user", "content": user_text}
         messages = [*self.messages, user_message]
         answer = (
             self.llm.chat(messages)
-            if on_text is None
-            else self.llm.chat(messages, on_text=on_text)
+            if on_text_event is None
+            else self.llm.chat(messages, on_text_event=on_text_event)
         )
 
         self.messages.append(user_message)

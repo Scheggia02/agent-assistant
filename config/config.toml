@@ -5,7 +5,7 @@ wake_word = "hey_jarvis"
 
 [llm]
 provider = "ollama"
-model = "qwen3:4b"
+model = "qwen3.5:4b"
 url = "http://127.0.0.1:11434"
 
 [speech]

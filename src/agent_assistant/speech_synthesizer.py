@@ -9,50 +9,51 @@ from kokoro_onnx import Kokoro
 from piper_tts import PiperVoice, SynthesisConfig
 from scipy.signal import butter, sosfilt
 
-from agent_assistant.config import Persona, TTS_ENGINE, TTS_SPEED, TTS_VOICE
+from agent_assistant.audio_config import MODEL_ROOT, PCM16_SCALE
+from agent_assistant.config import TTS_ENGINE, TTS_SPEED, TTS_VOICE, Persona
+from agent_assistant.personas.jarvis import TTS_EFFECT
 from agent_assistant.playback_reference import PlaybackReference
+from agent_assistant.pocket import PocketEngine, voice_file
+from agent_assistant.reply_playback import ReplyPlayback
+from agent_assistant.voice_effects import EFFECTS, apply_effect
 
-class PiperEngine:
-    @staticmethod
-    def load(path: str):
-        if not path.is_file() or not path.with_suffix(".onnx.json").is_file():
-            raise FileNotFoundError(
-                f"Missing Piper model or config for {path}. See README.md."
-            )
-        return PiperVoice.load(path)
+MIN_SPEED = 0.5
+MAX_SPEED = 2.0
 
-    @staticmethod
-    def render(text: str, sample_rate, length_scale):
-        settings = SynthesisConfig(
-            length_scale=length_scale / self.speed,
-            sentence_silence=0.25,
-        )
-        chunks = [
-            c.audio_float_array
-            for c in self.model.synthesize(text, syn_config=settings)
-        ]
-        if not chunks:
-            return np.empty(0, dtype=np.float32), sample_rate
+PIPER_VOICE = "en_GB-jarvis-high"
+PIPER_PAUSE_SECONDS = 0.25
+PIPER_LOWPASS_HZ = 9500
+PIPER_FILTER_ORDER = 2
+PIPER_ACTIVE_LEVEL = 350 / PCM16_SCALE
+PIPER_TARGET_RMS = 0.1
+PIPER_GAIN_RANGE = (0.5, 2.5)
+PIPER_PEAK_LIMIT = 30000 / PCM16_SCALE
 
-        # Match the JARVIS example's 9.5 kHz roll-off and active speech level.
-        audio = np.concatenate(chunks)
-        if rate > 19000:
-            audio = sosfilt(butter(2, 9500, fs=sample_rate, output="sos"), audio)
-        active = audio[np.abs(audio) > 350 / 32768]
-
-        if active.size:
-            audio *= np.clip(0.1 / np.sqrt(np.mean(active**2)), 0.5, 2.5)
-        limit = 30000 / 32768
-
-        if audio.size and np.max(np.abs(audio)) > limit:
-            audio = limit * np.tanh(audio / limit)
-
-        return audio.astype(np.float32, copy=False), rate
+KOKORO_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+KOKORO_VOICE = "bm_lewis"
+QUESTION_SPEEDUP = 0.05
+EXCLAMATION_SPEEDUP = 0.07
+SHORT_REPLY_WORDS = 5
+SHORT_REPLY_SLOWDOWN = 0.04
 
 
-class KokoroEngine:
-    pass
-    
+def _model_files(directory, engine, voice):
+    """Check assets before switching voices or loading a model."""
+    if engine == "pocket":
+        return (voice_file(directory, voice),)
+    if engine == "piper":
+        name = voice or PIPER_VOICE
+        files = (f"{name}.onnx", f"{name}.onnx.json")
+    elif engine == "kokoro":
+        files = KOKORO_FILES
+    else:
+        raise ValueError("TTS_ENGINE must be pocket, piper or kokoro")
+    paths = tuple(directory / name for name in files)
+    for path in paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing {path}. See README.md.")
+    return paths
+
 
 class SpeechSynthesizer:
     """Load one engine on first use and keep it warm across turns."""
@@ -62,108 +63,94 @@ class SpeechSynthesizer:
         model_dir: Path | None = None,
         *,
         engine=TTS_ENGINE,
-        voice=TTS_VOICE,
+        voice=None,
+        effect=TTS_EFFECT,
         speed=TTS_SPEED,
     ):
-        if engine not in {"piper", "kokoro"}:
-            raise ValueError("TTS_ENGINE must be piper or kokoro")
-        if not 0.5 <= speed <= 2:
-            raise ValueError("TTS_SPEED must be between 0.5 and 2.0")
+        if engine not in {"pocket", "piper", "kokoro"}:
+            raise ValueError("TTS_ENGINE must be pocket, piper or kokoro")
+        if not MIN_SPEED <= speed <= MAX_SPEED:
+            raise ValueError(f"TTS_SPEED must be between {MIN_SPEED} and {MAX_SPEED}")
         self.engine = engine
+        if effect not in EFFECTS:
+            raise ValueError("TTS_EFFECT must be A, B, C, D or E")
+        self.effect = effect
+        if voice is None:
+            voice = TTS_VOICE if engine == TTS_ENGINE else ""
         self.voice = voice
         self.speed = speed
-        self.model_dir = model_dir or Path("models") / engine
-        self.model: Kokoro | PiperVoice | None = None
+        self.model_dir = model_dir or MODEL_ROOT / engine
+        self.model: Kokoro | PiperVoice | PocketEngine | None = None
 
         self.playback = PlaybackReference()
         self._blend = ()
         self._style = None
 
-
     def select_voice(self, profile: Persona) -> None:
         """Keep the live echo reference and reuse Kokoro across voice changes."""
-        directory = Path("models") / profile.engine
-        if profile.engine == "kokoro":
-            files = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
-        else:
-            name = profile.voice or "en_GB-jarvis-high"
-            files = (f"{name}.onnx", f"{name}.onnx.json")
-        for filename in files:
-            if not (directory / filename).is_file():
-                raise FileNotFoundError(f"Missing {directory / filename}. See README.md.")
-        if self.engine != profile.engine or self.model_dir != directory or (
-            profile.engine == "piper" and self.voice != profile.voice
+        directory = MODEL_ROOT / profile.engine
+        _model_files(directory, profile.engine, profile.voice)
+        voice_changed = self.voice != profile.voice and profile.engine != "kokoro"
+        if (
+            self.engine != profile.engine
+            or self.model_dir != directory
+            or voice_changed
         ):
             self.model = None
         self._blend = profile.blend
         self._style = None
         self.model_dir = directory
-        self.engine, self.voice, self.speed = profile.engine, profile.voice, profile.speed
+        self.engine, self.voice, self.speed = (
+            profile.engine,
+            profile.voice,
+            profile.speed,
+        )
 
-    def speak(self, text: str, *, stop: Event | None = None) -> None:
+    def render(self, text: str) -> tuple[np.ndarray, int] | None:
         # Leave the displayed reply and conversation history untouched.
         text = emoji.replace_emoji(text, replace=" ").replace("*", " ")
         text = " ".join(text.split())
         text = re.sub(r" +([,.;:!?])", r"\1", text)
-        if not text or (stop is not None and stop.is_set()):
-            return
+        if not text:
+            return None
 
-        render = self._piper if self.engine == "piper" else self._kokoro
-        samples, rate = render(text)
-        if not samples.size:
+        render = {"piper": self._piper, "kokoro": self._kokoro, "pocket": self._pocket}[
+            self.engine
+        ]
+        return render(text)
+
+    def speak(self, text: str, *, stop: Event | None = None) -> None:
+        """Play a standalone utterance, e.g. a voice preview."""
+        if stop is not None and stop.is_set():
             return
+        audio = self.render(text)
+        if audio is None or not audio[0].size:
+            return
+        samples, rate = audio
         if stop is None:
             sd.play(samples, samplerate=rate, blocking=True)
-        elif not stop.is_set():
-            samples = samples.reshape(-1)
-            self.playback.begin(samples, rate)
+        else:
+            output = ReplyPlayback(self.playback, stop)
             try:
-                self._play(samples, rate, stop, self.playback)
+                output.enqueue(samples, rate)
             finally:
-                self.playback.end()
+                output.close()
 
-    @staticmethod
-    def _play(samples, rate, stop, playback=None):
-        # A dedicated stream lets us abort speech without stopping the wake tone.
-        finished = Event()
-        position = 0
-
-        def fill(out, frames, timing, status):
-            nonlocal position
-            out.fill(0)
-            if stop.is_set():
-                raise sd.CallbackAbort
-            chunk = samples[position:position + frames]
-            out[:len(chunk), 0] = chunk
-            position += len(chunk)
-            if playback is not None:
-                playback.position = position
-            if position == len(samples):
-                raise sd.CallbackStop
-
-        with sd.OutputStream(
-            samplerate=rate, channels=1, dtype="float32",
-            callback=fill, finished_callback=finished.set,
-        ) as stream:
-            while not finished.wait(0.01):
-                if stop.is_set():
-                    stream.abort()
-                    break
+    def _pocket(self, text):
+        if self.model is None:
+            self.model = PocketEngine(self.model_dir, self.voice)
+        samples, rate = self.model.render(text, self.speed)
+        return apply_effect(samples, rate, self.effect), rate
 
     def _piper(self, text):
         if self.model is None:
-            name = self.voice or "en_GB-jarvis-high"
-            path = self.model_dir / f"{name}.onnx"
-            if not path.is_file() or not path.with_suffix(".onnx.json").is_file():
-                raise FileNotFoundError(
-                    f"Missing Piper model or config for {path}. See README.md."
-                )
-            self.model = PiperVoice.load(path)
+            model, _ = _model_files(self.model_dir, "piper", self.voice)
+            self.model = PiperVoice.load(model)
 
         rate = self.model.config.sample_rate
         settings = SynthesisConfig(
             length_scale=self.model.config.length_scale / self.speed,
-            sentence_silence=0.25,
+            sentence_silence=PIPER_PAUSE_SECONDS,
         )
         chunks = [
             c.audio_float_array
@@ -172,30 +159,26 @@ class SpeechSynthesizer:
         if not chunks:
             return np.empty(0, dtype=np.float32), rate
 
-        # Match the JARVIS example's 9.5 kHz roll-off and active speech level.
         audio = np.concatenate(chunks)
-        if rate > 19000:
-            audio = sosfilt(butter(2, 9500, fs=rate, output="sos"), audio)
-        active = audio[np.abs(audio) > 350 / 32768]
+        if rate > 2 * PIPER_LOWPASS_HZ:
+            lowpass = butter(
+                PIPER_FILTER_ORDER, PIPER_LOWPASS_HZ, fs=rate, output="sos"
+            )
+            audio = sosfilt(lowpass, audio)
+        active = audio[np.abs(audio) > PIPER_ACTIVE_LEVEL]
         if active.size:
-            audio *= np.clip(0.1 / np.sqrt(np.mean(active**2)), 0.5, 2.5)
-        limit = 30000 / 32768
-        if audio.size and np.max(np.abs(audio)) > limit:
-            audio = limit * np.tanh(audio / limit)
+            gain = PIPER_TARGET_RMS / np.sqrt(np.mean(active**2))
+            audio *= np.clip(gain, *PIPER_GAIN_RANGE)
+        if audio.size and np.max(np.abs(audio)) > PIPER_PEAK_LIMIT:
+            audio = PIPER_PEAK_LIMIT * np.tanh(audio / PIPER_PEAK_LIMIT)
         return audio.astype(np.float32, copy=False), rate
 
     def _kokoro(self, text):
         if self.model is None:
-            model = self.model_dir / "kokoro-v1.0.onnx"
-            voices = self.model_dir / "voices-v1.0.bin"
-            for path in (model, voices):
-                if not path.is_file():
-                    raise FileNotFoundError(
-                        f"Missing {path}. See Kokoro setup in README.md."
-                    )
+            model, voices = _model_files(self.model_dir, "kokoro", self.voice)
             self.model = Kokoro(str(model), str(voices))
 
-        voice = self.voice or "bm_lewis"
+        voice = self.voice or KOKORO_VOICE
         lang = "en-us" if voice.startswith("a") else "en-gb"
         speed = self.speed
         if self._blend:
@@ -207,9 +190,9 @@ class SpeechSynthesizer:
             voice = self._style
             # Light pacing changes per streamed sentence, without spoken tags.
             if text.endswith("?"):
-                speed += 0.05
+                speed += QUESTION_SPEEDUP
             elif text.endswith("!"):
-                speed += 0.07
-            elif len(text.split()) <= 5:
-                speed -= 0.04
+                speed += EXCLAMATION_SPEEDUP
+            elif len(text.split()) <= SHORT_REPLY_WORDS:
+                speed -= SHORT_REPLY_SLOWDOWN
         return self.model.create(text, voice=voice, lang=lang, speed=speed)

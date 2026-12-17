@@ -1,4 +1,3 @@
-import os
 import signal
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
@@ -7,13 +6,16 @@ from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
 from agent_assistant.audio import AudioRecorder
+from agent_assistant.audio_config import PUSH_TO_TALK_MIC, WAKE_MIC, WHISPER_THREADS
 from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, PERSONAS, SYSTEM_PROMPT, system_prompt
 from agent_assistant.conversation import Conversation
+from agent_assistant.hardware import whisper_backend
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.push_to_talk import voice_window
 from agent_assistant.speech_recognizer import SpeechRecognizer, selected_model
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 from agent_assistant.spoken_reply import spoken_reply
+from agent_assistant.voice_effects import EFFECTS
 from agent_assistant.wake import WakeListener
 
 
@@ -40,7 +42,9 @@ def main():
     llm = OllamaClient(model=OLLAMA_MODEL, host=OLLAMA_HOST)
     previous = {}
     try:
-        for sig in (signal.SIGTERM, signal.SIGHUP):
+        for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+            if sig is None:
+                continue
             previous[sig] = signal.signal(sig, _terminate)
         _start(llm)
     except (KeyboardInterrupt, EOFError):
@@ -55,17 +59,18 @@ def main():
 
 def _start(llm):
     conversation = Conversation(llm=llm, system_prompt=SYSTEM_PROMPT)
-    audio_recorder = AudioRecorder(device=8)
-    # The isolated ROCm launcher checks the HIP runtime before enabling this.
-    rocm = os.getenv("WHISPER_ROCM") == "1"
+    audio_recorder = AudioRecorder(device=WAKE_MIC)
+    backend = whisper_backend()
+    gpu = backend != "CPU"
     model = selected_model()
-    print(f"Whisper model: {model}")
+    precision = "float16" if gpu else "int8"
+    print(f"Whisper model: {model} | {backend} {precision} | {WHISPER_THREADS} CPU threads")
     speech_recognizer = SpeechRecognizer(
         model_size=model,
-        cpu_threads=10,
-        device="cuda" if rocm else "cpu",
-        compute_type="float16" if rocm else "int8",
-        cpu_fallback=rocm,
+        cpu_threads=WHISPER_THREADS,
+        device="cuda" if gpu else "cpu",
+        compute_type=precision,
+        cpu_fallback=gpu,
     )
     run_chat(conversation, audio_recorder, speech_recognizer, SpeechSynthesizer())
 
@@ -121,6 +126,7 @@ def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
     print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
     print("- Type /quit, /q to exit.")
     print("- Type /reset, /r to reset conversation.")
+    print("- Type /effect to see Pocket TTS filters.")
     print("- Type /persona to choose Jarvis, TARS or Iris.")
     print(
         "- Type /voice or /v to open push-to-talk. Hold Space or the button to speak. Esc returns here.\n"
@@ -136,7 +142,7 @@ def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
 
 def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, speaker):
     current = "jarvis"
-    manual = AudioRecorder(device=7, sample_rate=audio_recorder.sample_rate)
+    manual = AudioRecorder(device=PUSH_TO_TALK_MIC, sample_rate=audio_recorder.sample_rate)
     while True:
         user_text = input("You: ").strip()
 
@@ -148,6 +154,15 @@ def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, spea
             break
 
         command, *args = user_text.split()
+        if command.lower() == "/effect":
+            key = " ".join(args).upper()
+            if key in EFFECTS:
+                speaker.effect = key
+            else:
+                print(" | ".join(f"/effect {code} {name}" for code, name in EFFECTS.items()))
+            print(f"Pocket TTS effect {speaker.effect} — {EFFECTS[speaker.effect]}")
+            continue
+
         if command.lower() == "/persona":
             key = " ".join(args).lower()
             if key in {"iris mix", "tars mix"}:  # Previous preview commands
@@ -206,7 +221,7 @@ def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, spea
             wake.mute()
             try:
                 interrupt()
-                print(f"Push-to-talk mic {manual.device}. Use /v <number> to switch.")
+                print(f"Push-to-talk mic {manual.device if manual.device is not None else 'default'}. Use /v <number> to switch.")
                 voice_window(manual, submit, interrupt)
             except Exception as error:  # noqa: BLE001 - text chat must remain available
                 print(f"Voice input unavailable: {error}")

@@ -9,6 +9,7 @@ from ollama import ChatResponse, ResponseError
 
 from agent_assistant import config
 from agent_assistant.conversation import Conversation
+from agent_assistant.hardware import CPU_THREADS
 from agent_assistant.main import main
 from agent_assistant.ollama_client import OllamaClient
 
@@ -47,7 +48,7 @@ class OllamaFlowTests(unittest.TestCase):
             stream=False,
             keep_alive="1m",
             think=False,
-            options={"num_ctx": 4096, "num_thread": 10},
+            options={"num_ctx": 4096, "num_thread": CPU_THREADS},
             messages=[*history, {"role": "user", "content": "Retry"}],
         )
 
@@ -57,7 +58,7 @@ class OllamaFlowTests(unittest.TestCase):
             unused.close()
             client.return_value.__enter__.return_value.generate.assert_not_called()
             self.chat.return_value = iter([ChatResponse(message={"role": "assistant", "content": "OK"})])
-            self.llm.chat([], on_text=lambda _: None)
+            self.llm.chat([], on_text_event=lambda _: None)
             self.llm.close()
             self.llm.close()
             client.assert_called_with(host="http://127.0.0.1:11434", timeout=3.0)
@@ -96,7 +97,9 @@ class OllamaFlowTests(unittest.TestCase):
                 factory.return_value.close.assert_called_once()
 
     def test_termination_signals_unwind_and_restore_handlers(self):
-        for sig in (signal.SIGHUP, signal.SIGTERM):
+        for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+            if sig is None:
+                continue
             previous = signal.getsignal(sig)
             with (
                 patch("agent_assistant.main.OllamaClient") as factory,

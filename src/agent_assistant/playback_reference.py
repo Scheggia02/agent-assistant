@@ -1,9 +1,16 @@
 """Use the outgoing voice as a reference for local wake-word detection."""
 
-from math import gcd
-
 import numpy as np
-from scipy.signal import correlate, resample_poly
+from scipy.signal import correlate
+
+from agent_assistant.audio import resample_speech
+from agent_assistant.audio_config import PCM16, SPEECH_HZ
+
+ECHO_LOOKBACK_MS = 400
+CLOCK_MARGIN_MS = 40
+ECHO_PASSES = 2
+MIN_ECHO_ENERGY = 1e-6
+MIN_CORRELATION = 0.25
 
 
 class PlaybackReference:
@@ -13,8 +20,9 @@ class PlaybackReference:
         self._current = None
 
     def begin(self, samples, rate):
-        divisor = gcd(rate, 16000)
-        reference = resample_poly(samples, 16000 // divisor, rate // divisor)
+        self.begin_prepared(resample_speech(samples, rate), rate)
+
+    def begin_prepared(self, reference, rate):
         self.position = 0
         self._current = (reference, rate)
 
@@ -31,23 +39,26 @@ class PlaybackReference:
             return pcm
         reference, rate = current
         # The output callback leads the mic by the device buffers and room delay.
-        # Search the last 400 ms for a matching 80 ms frame, including a small
-        # margin for clock drift and callback ordering across the two devices.
-        end = self.position * 16000 // rate
-        window = reference[max(0, end - 6400):end + 640]
+        end = self.position * SPEECH_HZ // rate
+        start = max(0, end - SPEECH_HZ * ECHO_LOOKBACK_MS // 1000)
+        window = reference[start : end + SPEECH_HZ * CLOCK_MARGIN_MS // 1000]
         if len(window) < len(pcm):
             return pcm
 
         residual = pcm.astype(np.float32)
         # Subtract only strongly correlated copies. A second fit handles a
         # reflection or a fractional sample delay without gating the user's voice.
-        for _ in range(2):
+        for _ in range(ECHO_PASSES):
             matches = correlate(window, residual, mode="valid", method="fft")
             offset = int(np.argmax(np.abs(matches)))
-            echo = window[offset:offset + len(pcm)]
+            echo = window[offset : offset + len(pcm)]
             energy = float(echo @ echo)
             dot = float(matches[offset])
-            if energy < 1e-6 or dot * dot <= 0.25**2 * energy * float(residual @ residual):
+            if (
+                energy < MIN_ECHO_ENERGY
+                or dot * dot
+                <= MIN_CORRELATION** 2 * energy * float(residual @ residual)
+            ):
                 break
             residual -= echo * (dot / energy)
-        return np.clip(residual, -32768, 32767).astype(np.int16)
+        return np.clip(residual, PCM16.min, PCM16.max).astype(np.int16)

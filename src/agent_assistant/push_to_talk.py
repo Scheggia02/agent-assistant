@@ -5,12 +5,14 @@ import sounddevice as sd
 
 from agent_assistant.audio import AudioRecorder
 
+REPLY_POLL_MS = 50
+
 
 def voice_window(recorder: AudioRecorder, submit, interrupt) -> None:
     import tkinter as tk
 
     window = tk.Tk()
-    window.title(f"Jarvis · Mic {recorder.device}")
+    window.title(f"Jarvis · Mic {recorder.device if recorder.device is not None else 'default'}")
     window.resizable(False, False)
     window.configure(bg="#14191f", padx=20, pady=18)
     button = tk.Label(
@@ -63,9 +65,9 @@ def voice_window(recorder: AudioRecorder, submit, interrupt) -> None:
                 if current.done():
                     ready()
                 else:
-                    window.after(50, check_reply)
+                    window.after(REPLY_POLL_MS, check_reply)
 
-            window.after(50, check_reply)
+            window.after(REPLY_POLL_MS, check_reply)
         frames.clear()
 
     def start(control):

@@ -2,13 +2,14 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty, Full, Queue
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 
 import numpy as np
 import sounddevice as sd
 
+from .audio_config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
 from .config import PERSONAS
 
 FRAME_MS = 80  # openWakeWord expects 1,280 samples at 16 kHz.
@@ -18,8 +19,23 @@ SPEECH_CONTINUE = 0.25
 SPEECH_TIMEOUT_MS = 4000
 MAX_RECORDING_MS = 60000
 INPUT_REPORT_MS = 6000
-MODELS = Path(__file__).resolve().parents[2] / "models" / "wake"
+DEBUG_REPORT_MS = 2000
+INPUT_TIMEOUT_SECONDS = 3
+INPUT_QUEUE_SIZE = 64
+QUIET_PEAK = 0.001
+VAD_FRAME_SAMPLES = 640
 
+# Sherpa keyword spotting and legacy openWakeWord thresholds.
+KEYWORD_THREADS = 1
+KEYWORD_SCORE = 1.5
+KEYWORD_THRESHOLD = 0.15
+WAKE_THRESHOLDS = (0.5, 0.3)  # single frame, sustained
+PLAYBACK_THRESHOLDS = (0.42, 0.24)
+
+CUE_HZ = 880
+CUE_MS = 100
+CUE_VOLUME = 0.12
+MODELS = MODEL_ROOT / "wake"
 
 KEYWORD_MODEL = MODELS / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 
@@ -35,25 +51,25 @@ class NameDetector:
             raise FileNotFoundError("Run bash scripts/setup_wake.sh for named wake phrases")
         suffix = "-epoch-12-avg-2-chunk-16-left-64.onnx"
         # Sherpa reads the tokenized phrase from a file during initialization.
-        with NamedTemporaryFile(mode="w", encoding="utf-8") as keywords:
-            keywords.write(profile.wake_tokens + "\n")
-            keywords.flush()
+        with TemporaryDirectory() as folder_tmp:
+            keywords = Path(folder_tmp) / "keywords.txt"
+            keywords.write_text(profile.wake_tokens + "\n", encoding="utf-8")
             self.model = KeywordSpotter(
                 tokens=str(folder / "tokens.txt"),
                 encoder=str(folder / ("encoder" + suffix)),
                 decoder=str(folder / ("decoder" + suffix)),
                 joiner=str(folder / ("joiner" + suffix)),
-                keywords_file=keywords.name,
-                num_threads=1,
-                keywords_score=1.5,
-                keywords_threshold=0.15,
+                keywords_file=str(keywords),
+                num_threads=KEYWORD_THREADS,
+                keywords_score=KEYWORD_SCORE,
+                keywords_threshold=KEYWORD_THRESHOLD,
             )
 
     def reset(self):
         self.stream = self.model.create_stream()
 
     def predict(self, pcm):
-        self.stream.accept_waveform(16000, pcm.astype(np.float32) / 32768)
+        self.stream.accept_waveform(SPEECH_HZ, pcm.astype(np.float32) / PCM16_SCALE)
         while self.model.is_ready(self.stream):
             self.model.decode_stream(self.stream)
             if self.model.get_result(self.stream):
@@ -89,6 +105,10 @@ class WakeListener:
         self.detector = None
         if resume:
             self.start()
+
+    @property
+    def mic_label(self):
+        return "default" if self.device is None else self.device
 
     def select_device(self, device):
         """Check the new input before releasing a working microphone."""
@@ -131,7 +151,7 @@ class WakeListener:
 
     @contextmanager
     def _stream(self):
-        chunks = Queue(maxsize=64)
+        chunks = Queue(maxsize=INPUT_QUEUE_SIZE)
 
         def capture(data, count, timing, status):
             # PortAudio reuses this memory as soon as the callback returns.
@@ -158,14 +178,14 @@ class WakeListener:
             try:
                 chunk = chunks.get(timeout=FRAME_MS / 1000)
             except Empty:
-                if monotonic() - last_input >= 3:
-                    raise RuntimeError(f"No audio from microphone {self.device} for 3 seconds")
+                if monotonic() - last_input >= INPUT_TIMEOUT_SECONDS:
+                    raise RuntimeError(f"No audio from microphone {self.mic_label} for {INPUT_TIMEOUT_SECONDS} seconds")
                 continue
             last_input = monotonic()
             pending = np.concatenate((pending, chunk))
             while len(pending) >= size and not self.stop.is_set():
                 raw, pending = pending[:size], pending[size:]
-                pcm = np.clip(self.recorder.resample(raw) * 32767, -32768, 32767)
+                pcm = np.clip(self.recorder.resample(raw) * PCM16.max, PCM16.min, PCM16.max)
                 yield raw, pcm.astype(np.int16)
 
     def _wait(self):
@@ -176,7 +196,7 @@ class WakeListener:
         with self._stream() as stream:
             for index, (raw, pcm) in enumerate(self._frames(stream), start=1):
                 if index == 1:
-                    print(f'\nMic {self.device} ready. Say "{self.profile.wake_phrase}", '
+                    print(f'\nMic {self.mic_label} ready. Say "{self.profile.wake_phrase}", '
                           'then wait for the tone. Type /mute to stop.', flush=True)
                 playing = self.playback is not None and self.playback.active
                 if playing:
@@ -186,13 +206,13 @@ class WakeListener:
                     debug_peak = max(debug_peak, float(np.max(np.abs(raw))))
                     debug_score = max(debug_score, score)
                     debug_frames += 1
-                    if debug_frames * FRAME_MS >= 2000:
-                        print(f"Playback | mic {self.device} peak {debug_peak:.4f} | "
+                    if debug_frames * FRAME_MS >= DEBUG_REPORT_MS:
+                        print(f"Playback | mic {self.mic_label} peak {debug_peak:.4f} | "
                               f"wake score {debug_score:.4f}", flush=True)
                         debug_frames = 0
                         debug_peak = debug_score = 0.0
                 # Accept a sustained weaker match without triggering on a single spike.
-                strong, sustained = (0.42, 0.24) if playing else (0.5, 0.3)
+                strong, sustained = PLAYBACK_THRESHOLDS if playing else WAKE_THRESHOLDS
                 if score >= strong or min(previous, score) >= sustained:
                     print("Wake phrase detected.", flush=True)
                     return True
@@ -201,17 +221,17 @@ class WakeListener:
                     peak = max(peak, float(np.max(np.abs(raw))))
                     best = max(best, score)
                     if index * FRAME_MS >= INPUT_REPORT_MS:
-                        print(f"Mic {self.device} peak {peak:.4f} | "
+                        print(f"Mic {self.mic_label} peak {peak:.4f} | "
                               f"Best wake score {best:.4f}", flush=True)
-                        if peak < 0.001:
+                        if peak < QUIET_PEAK:
                             print("Very quiet input. Check microphone selection and mute.")
                         self.report_input = False
         return False
 
     def _cue(self):
         rate = self.recorder.sample_rate
-        t = np.arange(rate // 10) / rate
-        tone = 0.12 * np.sin(2 * np.pi * 880 * t) * np.hanning(len(t))
+        t = np.arange(rate * CUE_MS // 1000) / rate
+        tone = CUE_VOLUME * np.sin(2 * np.pi * CUE_HZ * t) * np.hanning(len(t))
         sd.play(tone.astype(np.float32), samplerate=rate, blocking=True)
 
     def _capture(self):
@@ -223,7 +243,7 @@ class WakeListener:
                 frames.append(raw.copy())
                 # Once speech starts, quieter syllables should reset the silence timer.
                 threshold = SPEECH_CONTINUE if last_voice else SPEECH_START
-                if self.vad.predict(pcm, frame_size=640) >= threshold:
+                if self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES) >= threshold:
                     last_voice = len(frames)
                 if not last_voice and len(frames) * FRAME_MS >= SPEECH_TIMEOUT_MS:
                     print(f"No speech detected. Say {self.profile.wake_phrase} to try again.")

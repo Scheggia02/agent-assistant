@@ -105,7 +105,7 @@ class StreamingTests(unittest.TestCase):
     def test_speaks_before_end_and_preserves_history(self):
         started = Event()
         speaker = Mock()
-        speaker.speak.side_effect = lambda text: started.set()
+        speaker.render.side_effect = lambda text: started.set()
 
         def chunks():
             for part in ["It's 3.", "14. ", "Second", " sentence"]:
@@ -117,7 +117,7 @@ class StreamingTests(unittest.TestCase):
         spoken_reply(self.conversation, "Hello", speaker)
         self.assertTrue(self.chat.call_args.kwargs["stream"])
         self.assertEqual(
-            speaker.speak.call_args_list, [call("It's 3.14."), call("Second sentence")]
+            speaker.render.call_args_list, [call("It's 3.14."), call("Second sentence")]
         )
         self.assertEqual(
             self.conversation.messages[-1]["content"], "It's 3.14. Second sentence"

@@ -9,11 +9,13 @@ import numpy as np
 
 from agent_assistant.main import main, run_chat
 from agent_assistant.audio import AudioRecorder
+from agent_assistant.audio_config import PUSH_TO_TALK_MIC, WHISPER_THREADS
 from agent_assistant.speech_recognizer import SpeechRecognizer
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 
 
 class SpeechTests(unittest.TestCase):
+    @patch("agent_assistant.hardware.sys.platform", "linux")
     @patch("agent_assistant.main.run_chat")
     @patch("agent_assistant.main.SpeechRecognizer")
     def test_whisper_backend_selection(self, recognizer, chat):
@@ -21,7 +23,7 @@ class SpeechTests(unittest.TestCase):
             with patch.dict("os.environ", WHISPER_ROCM=enabled, WHISPER_MODEL="medium.en"):
                 main()
             recognizer.assert_called_with(
-                model_size="medium.en", cpu_threads=10, device=device, compute_type=precision,
+                model_size="medium.en", cpu_threads=WHISPER_THREADS, device=device, compute_type=precision,
                 cpu_fallback=enabled == "1",
             )
 
@@ -89,7 +91,7 @@ class SpeechTests(unittest.TestCase):
                   side_effect=lambda mic, *_: devices.append(mic.device)),
         ):
             run_chat(None, recorder, Mock(), None)
-        self.assertEqual(devices, [7, 9, 9])
+        self.assertEqual(devices, [PUSH_TO_TALK_MIC, 9, 9])
         self.assertEqual(recorder.device, 8)
 
     @patch("agent_assistant.speech_recognizer.WhisperModel")
@@ -170,6 +172,27 @@ class SpeechTests(unittest.TestCase):
             self.assertEqual(play.call_args.kwargs["samplerate"], 22050)
             self.assertAlmostEqual(float(play.call_args.args[0][-1]), 0.1, places=2)
 
+    def test_piper_skips_lowpass_above_nyquist(self):
+        speaker = SpeechSynthesizer(engine="piper")
+        speaker.model = Mock()
+        speaker.model.config = SimpleNamespace(sample_rate=16000, length_scale=1)
+        speaker.model.synthesize.return_value = [
+            SimpleNamespace(audio_float_array=np.ones(512, dtype=np.float32))
+        ]
+        samples, rate = speaker._piper("Hi")
+        self.assertEqual(rate, 16000)
+        np.testing.assert_allclose(samples, 0.5)
+
+    def test_missing_voice_preserves_loaded_engine(self):
+        from agent_assistant.config import PERSONAS
+
+        speaker = SpeechSynthesizer(engine="piper", voice="current")
+        speaker.model = loaded = Mock()
+        with patch("pathlib.Path.is_file", return_value=False), self.assertRaises(FileNotFoundError):
+            speaker.select_voice(PERSONAS["iris"])
+        self.assertIs(speaker.model, loaded)
+        self.assertEqual((speaker.engine, speaker.voice), ("piper", "current"))
+
     def test_unknown_engine_gives_supported_choices(self):
         with self.assertRaisesRegex(ValueError, "piper or kokoro"):
             SpeechSynthesizer(engine="unknown")
@@ -243,19 +266,19 @@ class SpeechTests(unittest.TestCase):
                 ["first", ConnectionError("offline"), "third", "typed reply"]
             )
 
-            def chat(messages, on_text=None):
+            def chat(messages, on_text_event=None):
                 reply = next(replies)
                 if isinstance(reply, Exception):
                     raise reply
-                if on_text:
-                    on_text(reply)
+                if on_text_event:
+                    on_text_event(reply)
                 return reply
 
             llm.return_value.chat.side_effect = chat
-            speaker.return_value.speak.side_effect = [OSError("no output"), None]
+            speaker.return_value.render.side_effect = [OSError("no output"), None]
             main()
         self.assertEqual(
-            [c.args[0] for c in speaker.return_value.speak.call_args_list], ["first", "third"]
+            [c.args[0] for c in speaker.return_value.render.call_args_list], ["first", "third"]
         )
         self.assertIn("Assistant: first", output.getvalue())
         self.assertIn("no output", output.getvalue())

@@ -3,6 +3,8 @@ from collections.abc import Callable
 
 from ollama import Client
 
+from agent_assistant.hardware import CPU_THREADS
+
 
 class OllamaClient:
     def __init__(self, model: str, host: str = "http://127.0.0.1:11434"):
@@ -19,7 +21,8 @@ class OllamaClient:
                 # A separate, short-lived connection also works after an interrupted stream.
                 with Client(host=self.host, timeout=3.0) as cleanup:
                     cleanup.generate(model=self.model, keep_alive=0, stream=False)
-        except Exception as error:
+                    
+        except Exception as error:  # noqa: BLE001
             print(f"Could not unload {self.model}: {error}", file=sys.stderr)
         finally:
             self.client.close()
@@ -27,7 +30,7 @@ class OllamaClient:
     def chat(
         self,
         messages: list[dict[str, str]],
-        on_text: Callable[[str], None] | None = None,
+        on_text_event: Callable[[str], None] | None = None,
     ) -> str:
         # An interrupted request can still leave a runner loaded on the server.
         self._used = True
@@ -36,10 +39,10 @@ class OllamaClient:
             messages=messages,
             think=False,
             keep_alive="1m",
-            options={"num_ctx": 4096, "num_thread": 10},
-            stream=on_text is not None,
+            options={"num_ctx": 4096, "num_thread": CPU_THREADS},
+            stream=on_text_event is not None,
         )
-        if on_text is None:
+        if on_text_event is None:
             answer = (response.message.content or "").strip()
         else:
             parts = []
@@ -47,7 +50,7 @@ class OllamaClient:
                 for chunk in response:
                     if text := chunk.message.content:
                         parts.append(text)
-                        on_text(text)
+                        on_text_event(text)
             finally:
                 # Close Ollama's HTTP generator on interruption as well as completion.
                 if close := getattr(response, "close", None):

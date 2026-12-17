@@ -1,15 +1,15 @@
 ## Text chat
 
-With Ollama running locally and `qwen3:4b-instruct` installed, run
+With Ollama running locally and `qwen3.5:4b` installed, run
 `uv run python -m agent_assistant`. Type `/quit` to exit.
 
 The CLI reads `OLLAMA_HOST` (default `http://127.0.0.1:11434`) and
-`OLLAMA_MODEL` (default `qwen3:4b-instruct`) from the environment. It contacts
+`OLLAMA_MODEL` (default `qwen3.5:4b`) from the environment. It contacts
 Ollama on the first message. If a request fails or the reply is empty,
 you can retry without adding the failed turn to the conversation.
 
 On exit, the assistant asks Ollama to unload the model it used. This covers
-quit commands, Ctrl+C, Ctrl+D, SIGHUP, SIGTERM and Python exceptions. Active
+quit commands, Ctrl+C, Ctrl+D, SIGHUP (Unix), SIGTERM and Python exceptions. Active
 voice work can finish before cleanup. Closing only the manual window returns
 to chat. The Ollama service and other models stay running. Another client
 using the same model may need to reload it. After an abrupt kill or failed
@@ -17,6 +17,58 @@ cleanup, the model has a one-minute idle timeout from the last request.
 Use `ollama ps` to check loaded models.
 
 Run the offline tests with `uv run python -m unittest discover -s tests -v`.
+
+## Windows 11 with an NVIDIA GPU
+
+Install a current NVIDIA driver, [Ollama for Windows](https://ollama.com/download/windows)
+and [uv](https://docs.astral.sh/uv/getting-started/installation/). Start Ollama.
+Copy the project including `src/`, `scripts/`, `pyproject.toml`, `uv.lock`,
+`.python-version` and the local `models/` directory. Leave the Linux
+`.venv/` and `cache/` behind. The models are ignored by Git, so transfer
+them separately if cloning. Include `models/wake` for hands-free use,
+`models/kokoro` for Iris and TARS and `models/piper` for the optional benchmark.
+
+In PowerShell from the project root, run the following once.
+
+```powershell
+ollama pull qwen3.5:4b
+uv run scripts/setup_pocket.py
+```
+
+Setup refreshes Pocket's local file paths even when the weights were copied.
+The Windows x64 environment includes CUDA 12 runtime libraries, cuBLAS and
+cuDNN. The NVIDIA packages alone take roughly 1.3 GB of downloads.
+If a native module fails to load, check the x64 Visual C++ runtime.
+
+Launch on either machine with `uv run python -m agent_assistant`.
+Windows uses the default input device unless you specify a microphone number.
+Whisper checks CTranslate2 for CUDA FP16 support independently of PyTorch.
+Look for `CUDA float16` at startup and check for a fallback warning on the
+first voice turn. To compare actual CPU and GPU transcription times using
+the local Piper model, run `uv run scripts/benchmark_whisper.py`.
+After a chat request, run `ollama ps` in another terminal. Its PROCESSOR
+column reports the LLM placement independently of Whisper.
+
+CPU thread counts for Whisper and Ollama follow physical core count when
+available. Pocket TTS stays on CPU with up to four threads. To force
+CPU transcription in PowerShell, set `$env:WHISPER_ROCM = "0"` before
+launching. Restore automatic selection with `Remove-Item Env:WHISPER_ROCM`.
+
+## Audio settings
+
+Edit the constants at the top of the relevant file in `src/agent_assistant/`
+and restart. The terminal commands `/wake 7` and `/v 7` still override the
+microphone for the current session.
+
+| File | Settings |
+| --- | --- |
+| `audio_config.py` | Default microphones, input rate, shared 16 kHz speech rate, Whisper and Pocket CPU threads |
+| `wake.py` | Wake sensitivity, silence duration, speech thresholds, timeout and cue tone |
+| `speech_recognizer.py` | Whisper decoding and quiet-input retry |
+| `speech_synthesizer.py` | Piper leveling and filtering, Kokoro pacing |
+| `reply_playback.py` | Sentence lookahead and playback polling |
+| `playback_reference.py` | Echo timing and correlation thresholds |
+| `voice_effects.py` | Pocket filter chains, Android vocoder and Halo pitch layers |
 
 ## Personalities
 
@@ -30,7 +82,7 @@ current one. Switch at any time during a terminal session.
 
 | Command | Style | Local voice |
 | --- | --- | --- |
-| `/persona jarvis` | Composed, precise, dry British wit | Your startup TTS settings, normally Piper JARVIS High |
+| `/persona jarvis` | Composed, precise, dry British wit | Pocket TTS Alba, natural by default |
 | `/persona tars` | Practical, candid, dry humor | Kokoro Michael at normal speed |
 | `/persona iris` | Warm, playful, relaxed | 55% Heart, 30% Bella, 15% Nicole with variable pacing |
 
@@ -40,9 +92,57 @@ file under `src/agent_assistant/personas/`. The active phrase switches with
 the persona, including while listening. Say **Hey Jarvis**, **Hey TARS**
 (pronounced “tars”), or **Hey Iris**. Switching preserves your mic and mute state.
 Use `/reset` to clear history without changing personality.
-Restarting restores Jarvis. TARS and Iris need the Kokoro files below.
+Restarting restores Jarvis. TARS and Iris use Kokoro by default.
+Each persona file groups voice settings, style and profile fields in that order.
+Jarvis uses the existing `TTS_*` settings. TARS and Iris use `TARS_TTS_ENGINE`,
+`TARS_TTS_VOICE`, `TARS_TTS_SPEED` and their `IRIS_TTS_*` equivalents.
+Selecting an explicit Iris voice disables her default blend. For example,
+after downloading Anna, run
+`IRIS_TTS_ENGINE=pocket IRIS_TTS_VOICE=anna uv run python -m agent_assistant`
+and select `/persona iris`. The wake phrase stays **Hey Iris**.
 
-## Default voice — Piper JARVIS High
+## Jarvis voice — Pocket TTS Alba
+
+Run `uv run scripts/setup_pocket.py` once from the project root, then
+`uv run python -m agent_assistant`. The setup script needs curl. It downloads
+the English model, tokenizer and Alba into the ignored `models/pocket/`
+directory. Rerun setup after moving the repository to refresh local paths.
+Speech generation runs offline on the CPU. The first spoken reply loads the
+model and voice. The wake phrase stays **Hey Jarvis**.
+
+Use `uv run scripts/setup_pocket.py --list` for available voice names.
+For example, download Charles with `uv run scripts/setup_pocket.py charles`
+and launch with `TTS_VOICE=charles uv run python -m agent_assistant`.
+Multiple names can be downloaded together. Existing files are reused.
+Run `uv run scripts/preview_pocket.py` to render short WAVs for all installed
+voices in `generated_audio/pocket/`. Append names to preview a subset,
+for example `uv run scripts/preview_pocket.py anna jane`. Use `--text "Ready?"`
+to change the line. This replaces each selected voice's previous preview.
+See [voice origins and licenses](https://huggingface.co/kyutai/tts-voices).
+
+Type `/effect` in chat to list filters. Use `/effect D` for Android or
+`/effect A` to return to natural speech. Changes apply to the next Pocket
+sentence and last until exit. Kokoro and Piper ignore these effects.
+Set defaults in `src/agent_assistant/personas/jarvis.py` or use environment
+variables, for example `TTS_EFFECT=D uv run python -m agent_assistant`.
+Keep `TTS_SPEED=1` for the fastest processing without time stretching.
+
+### Filter settings
+
+Edit `src/agent_assistant/voice_effects.py` and restart to customize.
+Delay mix and feedback are fractions. Pitch shifts are in semitones.
+B and D share an 82 Hz high-pass filter and a compressor with a −19 dB
+threshold, 2.2 ratio, 14 ms attack and 100 ms release.
+
+| Preset | Settings |
+| --- | --- |
+| A Original | Bypass all effects |
+| B Deep | −4 semitones, shared compressor chain, +3 dB low shelf at 400 Hz |
+| C Intercom | 630 Hz high-pass, 1550 Hz peak +8 dB Q 1.6, 19 dB distortion, 2900 Hz low-pass, 500 Hz high-pass, 55 ms delay with 14% feedback and 18% mix |
+| D Android | 20 bands from 105 to 8200 Hz, carriers at 134 and 201 Hz with 47 harmonics and 0.6 falloff exponent, 38 Hz envelope smoothing, 0.18 original + 0.82 vocoder + 0.65 consonants above 4400 Hz, shared compressor chain, 9 ms delay with 36% feedback and 25% mix |
+| E Halo | Gains of 0.84 at +2.5 semitones, 0.52 at +7 and 0.18 original. Chorus 0.54 Hz, depth 0.34, centre 19 ms, mix 38%. Delay 200 ms, feedback 26%, mix 25%. Reverb room 0.72, damping 0.62, wet 0.35, dry 0.96 |
+
+## Optional Piper JARVIS High
 
 The assistant runs [JARVIS High](https://huggingface.co/vishalrao8/piper-jarvis-high)
 locally. On a fresh checkout, download the model and matching config once
@@ -85,7 +185,8 @@ TTS_ENGINE=kokoro uv run python -c 'from agent_assistant.speech_synthesizer impo
 Run one command from the project root to set the Jarvis voice.
 
 ```bash
-uv run python -m agent_assistant                       # Piper, JARVIS High
+uv run python -m agent_assistant                       # Pocket TTS, Alba
+TTS_ENGINE=piper uv run python -m agent_assistant      # Piper, JARVIS High
 TTS_ENGINE=kokoro uv run python -m agent_assistant     # Kokoro, Lewis
 ```
 
@@ -142,17 +243,21 @@ that recording. Esc or closing the window interrupts the reply and returns
 to text chat. Opening the window also interrupts a wake-mode reply.
 This requires a desktop and Tkinter. No global keyboard hooks are installed.
 
-Push-to-talk defaults to device 7 at 48 kHz. Use `/v 8` or `/voice 8` to
+Push-to-talk defaults to device 7 on Linux and the default microphone on Windows at 48 kHz. Use `/v 8` or `/voice 8` to
 choose another microphone. The window title shows the selected device.
 The selection lasts until exit and does not change wake listening.
 Whisper transcribes locally after release. If the speech filter rejects
 the whole recording despite sustained input, the app retries once with
 increased gain and the speech filter still enabled.
 Typed and spoken turns share one conversation. Only voice turns play audio.
-Ollama streams voice responses. The selected engine reads completed sentences
-in order while generation continues. If playback fails, the answer stays in
-the chat. A network failure can interrupt
-a spoken reply, but an incomplete turn is never added to history.
+Playback starts as soon as the first complete sentence is synthesized.
+While Ollama continues streaming text, the speech engine prepares one
+sentence ahead. One output stream plays the whole reply with no added
+pause between sentences. If the next sentence is late, the stream waits
+with silence. Interrupting stops playback and discards buffered speech.
+A sentence already being synthesized can finish rendering silently.
+If playback fails, the answer stays in the chat. An incomplete turn after
+a network failure is never added to history.
 Use `/reset` to clear the conversation.
 
 Voice and text share the selected system prompt in `src/agent_assistant/config.py`.
@@ -177,10 +282,10 @@ Model weights are excluded from Git.
 
 ## Radeon speech recognition with CPU fallback
 
-`uv run python -m agent_assistant` prefers the locally installed ROCm build
+`uv run python -m agent_assistant` on Linux checks CUDA first, then tries the locally installed ROCm build
 for Whisper Large-v3-turbo. It probes GPU and FP16 support before starting.
 If setup is missing or the probe fails or times out, the normal CPU build
-runs with INT8 and ten threads. Automatic startup never downloads ROCm.
+runs with INT8 and a CPU-dependent thread count. Automatic startup never downloads ROCm.
 A recoverable GPU model or transcription failure switches Whisper to CPU
 for the rest of the session and retries the current recording once.
 This applies to both voice modes and leaves Ollama's device selection alone.
