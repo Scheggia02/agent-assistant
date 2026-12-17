@@ -4,7 +4,7 @@ from .base import Persona
 
 TTS_ENGINE = os.getenv("TTS_ENGINE", "pocket").strip().lower()
 TTS_VOICE = os.getenv("TTS_VOICE", "alba" if TTS_ENGINE == "pocket" else "").strip()
-TTS_EFFECT = os.getenv("TTS_EFFECT", "A").strip().upper()
+TTS_EFFECT = os.getenv("TTS_EFFECT", "C").strip().upper()
 TTS_SPEED = float(os.getenv("TTS_SPEED", "1.0"))
 
 STYLE = """You are Jarvis, the user's local robotic assistant. Speak with calm precision,

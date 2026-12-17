@@ -55,6 +55,8 @@ def _model_files(directory, engine, voice):
     return paths
 
 
+
+
 class SpeechSynthesizer:
     """Load one engine on first use and keep it warm across turns."""
 
@@ -85,6 +87,23 @@ class SpeechSynthesizer:
         self.playback = PlaybackReference()
         self._blend = ()
         self._style = None
+        self.pre_load_engine()
+
+    def pre_load_engine(self):
+        if self.model is not None:
+            return # Model already pre-loaded
+        
+        if self.engine == "piper":
+            model, _ = _model_files(self.model_dir, "piper", self.voice)
+            self.model = PiperVoice.load(model)
+
+        elif self.engine == "kokoro":
+            model, voices = _model_files(self.model_dir, "kokoro", self.voice)
+            self.model = Kokoro(str(model), str(voices))
+
+        elif self.engine == "pocket":
+            self.model = PocketEngine(self.model_dir, self.voice)
+        
 
     def select_voice(self, profile: Persona) -> None:
         """Keep the live echo reference and reuse Kokoro across voice changes."""
@@ -105,6 +124,7 @@ class SpeechSynthesizer:
             profile.voice,
             profile.speed,
         )
+        self.pre_load_engine()
 
     def render(self, text: str) -> tuple[np.ndarray, int] | None:
         # Leave the displayed reply and conversation history untouched.
@@ -137,16 +157,13 @@ class SpeechSynthesizer:
                 output.close()
 
     def _pocket(self, text):
-        if self.model is None:
-            self.model = PocketEngine(self.model_dir, self.voice)
+        self.pre_load_engine()
         samples, rate = self.model.render(text, self.speed)
         return apply_effect(samples, rate, self.effect), rate
 
     def _piper(self, text):
-        if self.model is None:
-            model, _ = _model_files(self.model_dir, "piper", self.voice)
-            self.model = PiperVoice.load(model)
-
+        self.pre_load_engine()
+        
         rate = self.model.config.sample_rate
         settings = SynthesisConfig(
             length_scale=self.model.config.length_scale / self.speed,
@@ -174,9 +191,7 @@ class SpeechSynthesizer:
         return audio.astype(np.float32, copy=False), rate
 
     def _kokoro(self, text):
-        if self.model is None:
-            model, voices = _model_files(self.model_dir, "kokoro", self.voice)
-            self.model = Kokoro(str(model), str(voices))
+        self.pre_load_engine()
 
         voice = self.voice or KOKORO_VOICE
         lang = "en-us" if voice.startswith("a") else "en-gb"
