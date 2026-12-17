@@ -1,3 +1,5 @@
+import os
+import signal
 from threading import Lock
 
 from httpx import HTTPError
@@ -26,13 +28,42 @@ def is_voice_input(text: str) -> bool:
     return text.lower() in {"/voice", "/v"}
 
 
+def _terminate(signum, frame):
+    # Unwind the CLI even when blocked in input() on terminal closure.
+    raise SystemExit(128 + signum)
+
+
 def main():
     print("Starting local robot assistant...")
 
     llm = OllamaClient(model=OLLAMA_MODEL, host=OLLAMA_HOST)
+    previous = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, _terminate)
+        _start(llm)
+    except (KeyboardInterrupt, EOFError):
+        pass
+    finally:
+        try:
+            llm.close()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
+def _start(llm):
     conversation = Conversation(llm=llm, system_prompt=SYSTEM_PROMPT)
     audio_recorder = AudioRecorder(device=8)
-    speech_recognizer = SpeechRecognizer(model_size="medium.en", cpu_threads=10)
+    # The isolated ROCm launcher checks the HIP runtime before enabling this.
+    rocm = os.getenv("WHISPER_ROCM") == "1"
+    speech_recognizer = SpeechRecognizer(
+        model_size="medium.en",
+        cpu_threads=10,
+        device="cuda" if rocm else "cpu",
+        compute_type="float16" if rocm else "int8",
+        cpu_fallback=rocm,
+    )
     run_chat(conversation, audio_recorder, speech_recognizer, SpeechSynthesizer())
 
 
