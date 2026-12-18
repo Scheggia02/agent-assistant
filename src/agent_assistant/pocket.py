@@ -58,6 +58,14 @@ class PocketEngine:
         from pocket_tts.models.text_chunking import prepare_text_prompt
 
         model = self.model
+        model.replace_characters = {
+            {
+                "â€˜": "‘",
+                "â€™": "’",
+            }.get(key, key): value
+            for key, value in model.replace_characters.items()
+        }
+
         prepared, _ = prepare_text_prompt(
             text,
             model.pad_with_spaces_for_short_inputs,

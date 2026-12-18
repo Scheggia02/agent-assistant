@@ -72,4 +72,10 @@ def spoken_reply(
 
         if error := speech.exception():
             print(f"Could not speak the reply: {error}")
+            import traceback
+            traceback.print_exception(
+                    type(error),
+                    error,
+                    error.__traceback__,
+                )
         return answer

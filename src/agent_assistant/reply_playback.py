@@ -43,6 +43,7 @@ class ReplyPlayback:
         self.queue.append((samples, reference))
         if self.stream is None:
             stream = sd.OutputStream(
+                device=None,
                 samplerate=rate,
                 channels=1,
                 dtype="float32",
@@ -63,6 +64,7 @@ class ReplyPlayback:
             raise sd.CallbackAbort
         if not self.queue and not self.draining:
             self.reference.end()
+            
         offset = 0
         # Fill across boundaries even when the next sentence starts mid-block.
         while offset < frames and self.queue:

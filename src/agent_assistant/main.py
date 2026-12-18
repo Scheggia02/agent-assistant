@@ -2,12 +2,13 @@ import signal
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 
+from agent_assistant.application import Application
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 from sounddevice import PortAudioError
 
-from agent_assistant.audio import AudioRecorder
-from agent_assistant.audio_config import PUSH_TO_TALK_MIC, WAKE_MIC, WHISPER_THREADS
+from agent_assistant.audio import AudioRecorder, DefaultAudioRecorder
+from agent_assistant.audio_config import WHISPER_THREADS
 from agent_assistant.config import (
     OLLAMA_HOST,
     OLLAMA_MODEL,
@@ -16,7 +17,7 @@ from agent_assistant.config import (
     system_prompt,
 )
 from agent_assistant.conversation import Conversation
-from agent_assistant.hardware import whisper_backend
+
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.push_to_talk import voice_window
 from agent_assistant.speech_recognizer import TURBO_MODEL, SpeechRecognizer
@@ -25,71 +26,31 @@ from agent_assistant.spoken_reply import spoken_reply
 from agent_assistant.terminal import status, stream_reply
 from agent_assistant.voice_effects import EFFECTS
 from agent_assistant.wake import WakeListener
+from agent_assistant.input_resolver import EInputType, resolve_input
 
-
-def is_quit_input(text: str) -> bool:
-    return text.lower() in {"/quit", "/q", "/exit"}
-
-
-def is_reset_input(text: str) -> bool:
-    return text.lower() in {"/reset", "/r"}
-
-
-def is_voice_input(text: str) -> bool:
-    return text.lower() in {"/voice", "/v"}
-
-
-def _terminate(signum, frame):
+def _terminate(signum, _):
     # Unwind the CLI even when blocked in input() on terminal closure.
     raise SystemExit(128 + signum)
-
 
 def main():
     print("Starting local robot assistant...")
 
-    llm = OllamaClient(model=OLLAMA_MODEL, host=OLLAMA_HOST)
-    previous = {}
-    try:
-        for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
-            if sig is None:
-                continue
-            previous[sig] = signal.signal(sig, _terminate)
-        _start(llm)
-    except (KeyboardInterrupt, EOFError):
-        pass
-    finally:
-        try:
-            llm.close()
-        finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
+    application = Application()
+    application.start()
+    # Start Loop
+    run_chat(application)
+    # End Loop
+    application.stop()
 
-
-def _start(llm):
-    conversation = Conversation(llm=llm, system_prompt=SYSTEM_PROMPT)
-    audio_recorder = AudioRecorder(device=WAKE_MIC)
-    backend = whisper_backend()
-    gpu = backend != "CPU"
-    precision = "float16" if gpu else "int8"
-    print(f"Whisper model: {TURBO_MODEL} | {backend} {precision} | {WHISPER_THREADS} CPU threads")
-    speech_recognizer = SpeechRecognizer(
-        cpu_threads=WHISPER_THREADS,
-        device="cuda" if gpu else "cpu",
-        compute_type=precision,
-        cpu_fallback=gpu,
-    )
-    run_chat(conversation, audio_recorder, speech_recognizer, SpeechSynthesizer())
-
-
-def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
-    turn = Lock()
+def run_chat(application):
+    user_turn_state = Lock()
     cancelled = Event()
 
     def interrupt():
         cancelled.set()
 
     def voice_turn(audio, stop, speech_confirmed):
-        with turn:
+        with user_turn_state:
             if stop.is_set():
                 return
             try:
@@ -114,20 +75,6 @@ def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
         print(f"Transcription: {text}")
         spoken_reply(conversation, text, speaker, stop)
 
-    # Both input modes can interrupt while this single worker owns inference.
-    def submit(audio, *, speech_confirmed=False):
-        nonlocal cancelled
-        interrupt()
-        cancelled = Event()
-        return worker.submit(voice_turn, audio, cancelled, speech_confirmed)
-
-    def wake_turn(audio):
-        if not wake.stop.is_set():
-            return submit(audio, speech_confirmed=True)
-
-    wake = WakeListener(
-        audio_recorder, wake_turn, interrupt, playback=getattr(speaker, "playback", None)
-    )
     print('- Type /wake or /wake 9 to listen for the selected name. /mute stops listening.')
     print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
     print("- Type /quit, /q to exit.")
@@ -138,117 +85,130 @@ def run_chat(conversation, audio_recorder, speech_recognizer, speaker):
         "- Type /voice or /v to open push-to-talk. Hold Space or the button to speak. Esc returns here.\n"
     )
 
-    with ThreadPoolExecutor(max_workers=1) as worker:
+    with ThreadPoolExecutor(max_workers=1) as _:
         try:
-            _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, speaker)
+            _chat_loop(application, user_turn_state, interrupt)
         finally:
-            wake.mute()
-            interrupt()
+           interrupt()
 
 
-def _chat_loop(conversation, audio_recorder, submit, wake, turn, interrupt, speaker):
+def _chat_loop(application, user_turn, interrupt):
     current = "jarvis"
-    manual = AudioRecorder(device=PUSH_TO_TALK_MIC, sample_rate=audio_recorder.sample_rate)
+    manual_audio_rec = application.manual_audio_rec
+    speaker = application.speech_synthesizer 
+    wake = application.wake
+    
     while True:
         user_text = input("You: ").strip()
-
         if not user_text:
             continue
 
-        if is_quit_input(user_text):
-            print("Goodbye!")
-            break
-
-        command, *args = user_text.split()
-        if command.lower() == "/effect":
-            key = " ".join(args).upper()
-            if key in EFFECTS:
-                speaker.effect = key
-            else:
-                print(" | ".join(f"/effect {code} {name}" for code, name in EFFECTS.items()))
-            print(f"Pocket TTS effect {speaker.effect} — {EFFECTS[speaker.effect]}")
-            continue
-
-        if command.lower() == "/persona":
-            key = " ".join(args).lower()
-            if key not in PERSONAS:
-                for name, profile in PERSONAS.items():
-                    marker = "*" if name == current else " "
-                    print(f"{marker} /persona {name}  {profile.description}  ({profile.wake_phrase})")
+        _, *args = user_text.split()
+        user_input = resolve_input(user_text)
+        match user_input:
+            case EInputType.QUIT:
+                print("Goodbye!")
+                return
+            case EInputType.TERMINATE:
+                _terminate(0, None)
+                return
+            case EInputType.RESET_CHAT:
+                with user_turn:
+                    application.reset_chat()
+                print("Conversation reset.")
                 continue
-            profile = PERSONAS[key]
-            if key != current:
-                interrupt()
-                with turn:
-                    try:
-                        speaker.select_voice(profile)
-                    except (OSError, ValueError) as error:
-                        print(f"Keeping {PERSONAS[current].name}. {error}")
+                
+            case EInputType.PUSH_TO_TALK:
+                if args:
+                    if len(args) != 1 or not args[0].isdecimal():
+                        print("Use /v or /v followed by a microphone number.")
                         continue
-                    conversation.set_system_prompt(system_prompt(key))
-                    current = key
-                wake.set_persona(profile)
-            print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
-            continue
-
-        if command.lower() == "/wake":
-            if args:
-                if len(args) != 1 or not args[0].isdecimal():
-                    print("Use /wake or /wake followed by a microphone number.")
-                    continue
+                    manual_audio_rec.device = int(args[0])
+                    
+                resume = wake.active
+                wake.mute()
                 try:
-                    wake.select_device(int(args[0]))
-                except (ValueError, OSError, RuntimeError, PortAudioError) as error:
-                    print(f"Cannot select wake microphone: {error}")
+                    interrupt()
+                    print(f"Push-to-talk mic {manual_audio_rec.device if manual_audio_rec.device is not None else 'default'}. Use /v <number> to switch.")
+                    voice_window(manual_audio_rec, submit, interrupt)
+                except Exception as error:  # noqa: BLE001 - text chat must remain available
+                    print(f"Voice input unavailable: {error}")
+                finally:
+                    if resume:
+                        wake.start()
+                continue
+                
+            case EInputType.EFFECTS:
+                key = " ".join(args).upper()
+                if key in EFFECTS:
+                    speaker.effect = key
+                else:
+                    print(" | ".join(f"/effect {code} {name}" for code, name in EFFECTS.items()))
+                print(f"Pocket TTS effect {speaker.effect} — {EFFECTS[speaker.effect]}")
+                continue
+
+            case EInputType.PERSONALITY:
+                key = " ".join(args).lower()
+                if key not in PERSONAS:
+                    for name, profile in PERSONAS.items():
+                        marker = "*" if name == current else " "
+                        print(f"{marker} /persona {name}  {profile.description}  ({profile.wake_phrase})")
                     continue
-            wake.start()
-            continue
+                    
+                profile = PERSONAS[key]
+                if key != current:
+                    interrupt()
+                    with user_turn:
+                        try:
+                            speaker.select_voice(profile)
+                        except (OSError, ValueError) as error:
+                            print(f"Keeping {PERSONAS[current].name}. {error}")
+                            continue
+                        application.conversation.set_system_prompt(system_prompt(key))
+                        current = key
+                    wake.set_persona(profile)
+                print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
+                continue
 
-        if user_text.lower() == "/mute":
-            wake.mute()
-            print("Wake listening off.")
-            continue
-
-        if is_reset_input(user_text):
-            with turn:
-                conversation.reset()
-            print("Conversation reset.")
-            continue
-
-        if is_voice_input(command):
-            if args:
-                if len(args) != 1 or not args[0].isdecimal():
-                    print("Use /v or /v followed by a microphone number.")
+            case EInputType.WAKE:
+                if args:
+                    if len(args) != 1 or not args[0].isdecimal():
+                        print("Use /wake or /wake followed by a microphone number.")
+                        continue
+                    try:
+                        wake.select_device(int(args[0]))
+                    except (ValueError, OSError, RuntimeError, PortAudioError) as error:
+                        print(f"Cannot select wake microphone: {error}")
+                        continue
+                wake.start()
+                continue
+                
+            case EInputType.MUTE:
+                wake.mute()
+                print("Wake listening off.")
+                continue
+                
+            case EInputType.PROMPT:
+                try:
+                    with user_turn:
+                        #stream_reply(conversation, user_text)
+                        spoken_reply(application.conversation, user_text, speaker, None)   
+                except (
+                    ConnectionError,
+                    HTTPError,
+                    RequestError,
+                    ResponseError,
+                    ValueError,
+                ) as error:
+                    print(f"\nOllama error: {error}")
+                    print("Check that Ollama is running and your model is available.\n")
                     continue
-                manual.device = int(args[0])
-            resume = wake.active
-            wake.mute()
-            try:
-                interrupt()
-                print(f"Push-to-talk mic {manual.device if manual.device is not None else 'default'}. Use /v <number> to switch.")
-                voice_window(manual, submit, interrupt)
-            except Exception as error:  # noqa: BLE001 - text chat must remain available
-                print(f"Voice input unavailable: {error}")
-            finally:
-                if resume:
-                    wake.start()
-            continue
+                continue
 
-        try:
-            with turn:
-                stream_reply(conversation, user_text)
+            case _:
+                continue
 
-        except (
-            ConnectionError,
-            HTTPError,
-            RequestError,
-            ResponseError,
-            ValueError,
-        ) as error:
-            print(f"\nOllama error: {error}")
-            print("Check that Ollama is running and your model is available.\n")
-            continue
-
+        
 
 if __name__ == "__main__":
     main()
