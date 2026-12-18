@@ -1,37 +1,38 @@
-from enum import Enum
+from enum import Enum, auto
+
 
 class EInputType(Enum):
-   QUIT = 0,
-   TERMINATE = 1,
-   RESET_CHAT = 2,
-   PUSH_TO_TALK = 3,
-   PERSONALITY = 4,
-   EFFECTS = 5,
-   WAKE = 6,
-   MUTE = 7,
-   PROMPT = 8,
-   
-   
-def resolve_input(text: str) -> EInputType:
-    if text.lower() in {"/quit", "/q", "/exit"}:
-        return EInputType.QUIT
+    QUIT = auto()
+    RESET_CHAT = auto()
+    PUSH_TO_TALK = auto()
+    PERSONALITY = auto()
+    EFFECTS = auto()
+    WAKE = auto()
+    MUTE = auto()
+    TTS = auto()
+    PROMPT = auto()
 
-    if text.lower() in {"/reset", "/r"}:
-        return EInputType.RESET_CHAT
 
-    if text.lower() in {"/voice", "/v"}:
-        return EInputType.PUSH_TO_TALK
+_COMMANDS = {
+    "/quit": EInputType.QUIT,
+    "/q": EInputType.QUIT,
+    "/exit": EInputType.QUIT,
+    "/reset": EInputType.RESET_CHAT,
+    "/r": EInputType.RESET_CHAT,
+    "/voice": EInputType.PUSH_TO_TALK,
+    "/v": EInputType.PUSH_TO_TALK,
+    "/persona": EInputType.PERSONALITY,
+    "/p": EInputType.PERSONALITY,
+    "/effect": EInputType.EFFECTS,
+    "/effects": EInputType.EFFECTS,
+    "/wake": EInputType.WAKE,
+    "/mute": EInputType.MUTE,
+    "/tts": EInputType.TTS,
+}
 
-    if text.lower() in {"/persona", "/p"}:
-        return EInputType.PERSONALITY
 
-    if text.lower() in {"/effect", "/effects"}:
-        return EInputType.EFFECTS
-
-    if text.lower() in {"/wake"}:
-        return EInputType.WAKE
-
-    if text.lower() in {"/mute"}:
-        return EInputType.MUTE
-
-    return EInputType.PROMPT
+def resolve_input(text: str) -> tuple[EInputType, str]:
+    parts = text.split(maxsplit=1)
+    if parts and parts[0].lower() in _COMMANDS:
+        return _COMMANDS[parts[0].lower()], parts[1].strip() if len(parts) > 1 else ""
+    return EInputType.PROMPT, text

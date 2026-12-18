@@ -16,6 +16,7 @@ from agent_assistant.ollama_client import OllamaClient
 
 class OllamaFlowTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("agent_assistant.application.DefaultAudioRecorder"))
         self.llm = OllamaClient("test-model")
         self.addCleanup(self.llm.client.close)
         self.chat = self.enterContext(patch.object(self.llm.client, "chat"))
@@ -136,9 +137,9 @@ class OllamaFlowTests(unittest.TestCase):
         ):
             with (
                 self.subTest(event=event),
-                patch("agent_assistant.main.SpeechRecognizer"),
-                patch("agent_assistant.main.SpeechSynthesizer"),
-                patch("agent_assistant.main.OllamaClient") as factory,
+                patch("agent_assistant.application.SpeechRecognizer"),
+                patch("agent_assistant.application.SpeechSynthesizer"),
+                patch("agent_assistant.application.OllamaClient") as factory,
                 patch("builtins.input", side_effect=[event]),
                 patch("sys.stdout", new_callable=StringIO),
             ):
@@ -155,10 +156,10 @@ class OllamaFlowTests(unittest.TestCase):
                 continue
             previous = signal.getsignal(sig)
             with (
-                patch("agent_assistant.main.OllamaClient") as factory,
+                patch("agent_assistant.application.OllamaClient") as factory,
                 patch(
-                    "agent_assistant.main._start",
-                    side_effect=lambda _, sig=sig: signal.raise_signal(sig),
+                    "agent_assistant.application.SpeechRecognizer",
+                    side_effect=lambda **kwargs: signal.raise_signal(sig),
                 ),
                 self.assertRaises(SystemExit) as exit_status,
             ):
@@ -180,8 +181,8 @@ class OllamaFlowTests(unittest.TestCase):
 
     def test_cli_reports_failure_and_accepts_retry(self):
         with (
-            patch("agent_assistant.main.SpeechRecognizer"),
-            patch("agent_assistant.main.SpeechSynthesizer"),
+            patch("agent_assistant.application.SpeechRecognizer"),
+            patch("agent_assistant.application.SpeechSynthesizer"),
             patch("builtins.input", side_effect=["Hello", "Retry", "/quit"]),
             patch.object(
                 OllamaClient, "chat", side_effect=[ConnectionError("Offline"), "OK"]

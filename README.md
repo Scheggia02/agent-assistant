@@ -19,6 +19,16 @@ Use `ollama ps` to check loaded models.
 
 Run the offline tests with `uv run python -m unittest discover -s tests -v`.
 
+## Application structure
+
+- `__main__.py` prepares the hardware runtime before loading the console.
+- `main.py` handles terminal input, command feedback and exit signals.
+  `input_resolver.py` separates command aliases from their arguments.
+- `application.py` owns one session. Typed prompts and local voice turns
+  share a conversation, Ollama client and local speech output.
+  Shutdown stops wake listening and waits for voice work before closing Ollama.
+- `terminal.py` displays temporary status messages and streams replies.
+
 ## Windows 11 with an NVIDIA GPU
 
 Install a current NVIDIA driver, [Ollama for Windows](https://ollama.com/download/windows)
@@ -54,6 +64,18 @@ CPU thread counts for Whisper and Ollama follow physical core count when
 available. Pocket TTS stays on CPU with up to four threads. To force
 CPU transcription in PowerShell, set `$env:WHISPER_ROCM = "0"` before
 launching. Restore automatic selection with `Remove-Item Env:WHISPER_ROCM`.
+
+## Spoken replies
+
+Speech starts off. Use `/tts on` to hear answers to typed prompts, `/tts off`
+to stop speech, or `/tts` to check the current setting. Opening push-to-talk
+or starting wake listening turns speech on for the session. Closing the
+window, muting the microphone or resetting chat leaves the setting unchanged.
+
+Once the written answer finishes streaming, you can type while it plays.
+Press **Enter** on an empty prompt to skip the remaining audio, or submit
+your next message to stop playback and continue. Both keep the written
+answer in history and leave speech enabled for the next turn.
 
 ## Audio settings
 
@@ -206,7 +228,7 @@ The selection lasts until exit and does not change wake listening.
 Whisper transcribes locally after release. If the speech filter rejects
 the whole recording despite sustained input, the app retries once with
 increased gain and the speech filter still enabled.
-Typed and spoken turns share one conversation. Only voice turns play audio.
+Typed and spoken turns share one conversation and the same `/tts` setting.
 In an interactive terminal, gray `Transcribing...` and `Agent is thinking...`
 messages disappear as each wait ends. Both typed and spoken replies print
 as Ollama delivers text. Redirected output skips the wait messages.

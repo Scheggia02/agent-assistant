@@ -1,0 +1,129 @@
+import unittest
+from threading import Event, Timer
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from agent_assistant.application import Application
+from agent_assistant.conversation import Conversation
+from agent_assistant.main import run_console
+
+
+class ConsoleTests(unittest.TestCase):
+    def test_tts_setting_and_voice_defaults(self):
+        app = Application()
+        self.addCleanup(app.stop)
+        app.wake_listener = Mock(active=False)
+        app.manual_audio_rec = Mock(device=0)
+        app.conversation = Mock()
+        self.assertFalse(app.tts_enabled)
+        with patch("agent_assistant.application.voice_window"), patch("builtins.print") as output:
+            for command, expected in [
+                ("/tts ON", True), ("/tts", True), ("/tts invalid", True),
+                ("/tts off", False), ("/v", True), ("/tts off", False),
+                ("/wake", True), ("/mute", True), ("/reset", True),
+            ]:
+                with patch("builtins.input", side_effect=[command, "/q"]):
+                    run_console(app)
+                self.assertEqual(app.tts_enabled, expected, command)
+            output.assert_any_call("Spoken replies on.")
+            output.assert_any_call("Use /tts, /tts on or /tts off.")
+
+    def test_typing_enter_and_next_prompt_during_playback(self):
+        app = Application()
+        llm = Mock()
+        llm.chat.side_effect = ["First.", "Second.", "Third."]
+        app.conversation = Conversation(llm, "system")
+        app.speech_synthesizer = Mock(engine="kokoro")
+        app.speech_synthesizer.render.return_value = (np.ones(256), 16000)
+        started, aborted = Event(), Event()
+
+        def commands():
+            yield "/tts on"
+            yield "one"
+            self.assertTrue(started.wait(2))
+            yield ""
+            self.assertTrue(aborted.wait(2))
+            self.assertTrue(app.tts_enabled)
+            started.clear()
+            aborted.clear()
+            yield "two"
+            self.assertTrue(started.wait(2))
+            started.clear()
+            yield "three"
+            self.assertTrue(aborted.wait(2))
+            self.assertTrue(started.wait(2))
+            aborted.clear()
+            yield "/tts off"
+            self.assertTrue(aborted.wait(2))
+            yield "/q"
+
+        with (
+            patch("builtins.input", side_effect=commands()),
+            patch("agent_assistant.reply_playback.sd.OutputStream") as stream,
+        ):
+            def start():
+                # Simulate a finite clip if playback accidentally becomes synchronous.
+                timer = Timer(3, stream.call_args.kwargs["finished_callback"])
+                self.addCleanup(timer.cancel)
+                timer.start()
+                started.set()
+
+            stream.return_value.start.side_effect = start
+            stream.return_value.abort.side_effect = aborted.set
+            try:
+                run_console(app)
+            finally:
+                app.skip_audio()
+                app.stop()
+        self.assertEqual(stream.return_value.abort.call_count, 3)
+        self.assertEqual(
+            [message["content"] for message in app.conversation.messages[1:]],
+            ["one", "First.", "two", "Second.", "three", "Third."],
+        )
+
+    def test_commands_and_prompt_preserve_arguments(self):
+        app = Mock(spec=Application)
+        commands = [" /WAKE 0 ", "/V 7", "Keep  this Case", "/unknown text", "/exit"]
+        with patch("builtins.input", side_effect=commands), patch("builtins.print"):
+            run_console(app)
+        app.start_wake.assert_called_once_with(0)
+        app.push_to_talk.assert_called_once_with(7)
+        self.assertEqual(
+            [call.args[0] for call in app.prompt.call_args_list],
+            ["Keep  this Case", "/unknown text"],
+        )
+
+    def test_invalid_commands_do_not_change_state_or_reach_ollama(self):
+        app = Mock(spec=Application)
+        commands = ["/wake -1", "/voice 2 3", "/reset extra", "/quit later", "/q"]
+        with patch("builtins.input", side_effect=commands), patch("builtins.print"):
+            run_console(app)
+        self.assertEqual(app.method_calls, [])
+
+    def test_shutdown_drains_voice_before_closing_client(self):
+        app = Application()
+        events = []
+        with (
+            patch("agent_assistant.application.OllamaClient") as client,
+            patch("agent_assistant.application.whisper_backend", return_value="CPU"),
+            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.SpeechRecognizer"),
+            patch("agent_assistant.application.SpeechSynthesizer"),
+            patch("agent_assistant.application.WakeListener") as wake,
+        ):
+            client.return_value.close.side_effect = lambda: events.append("close")
+            wake.return_value.mute.side_effect = lambda: events.append("mute")
+            try:
+                app.start()
+                stop = app._cancelled
+
+                def finish():
+                    if stop.wait(2):
+                        events.append("interrupted")
+
+                app._worker.submit(finish)
+            finally:
+                app.stop()
+            app.stop()
+        self.assertEqual(events, ["mute", "interrupted", "close"])

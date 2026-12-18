@@ -8,17 +8,19 @@ TTS_ENGINE = jarvis.TTS_ENGINE
 TTS_VOICE = jarvis.TTS_VOICE
 TTS_SPEED = jarvis.TTS_SPEED
 
+MODEL_OVERRIDES = {
+    "bonsai-2:latest": {"temperature": 0.95},
+    "qwen3.6:35b": {"temperature": 0.9},
+    "gemma4:12b": {"temperature": 0.8},
+    "gemma4:e4b": {"temperature": 0.5},
+    "qwen3.5:9b": {"temperature": 0.5},
+}
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "bonsai-2:latest")
 OLLAMA_THINK = False
 OLLAMA_KEEP_ALIVE = "5m"
 OLLAMA_OPTIONS = {"num_ctx": 16384, "num_thread": CPU_THREADS}
 REPLY_RESERVE_TOKENS = 2048
-MODEL_OVERRIDES = {
-    "bonsai-2:latest": {"temperature": 0.95},
-    "gemma4:e4b": {"temperature": 0.5},
-    "qwen3.5:9b": {"temperature": 0.5},
-}
 
 
 def model_options(model: str) -> dict[str, int | float]:

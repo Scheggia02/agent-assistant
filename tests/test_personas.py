@@ -1,13 +1,13 @@
 import unittest
 from io import StringIO
-from threading import Lock
 from unittest.mock import Mock, patch
 
 import numpy as np
 
 from agent_assistant.config import PERSONAS, SYSTEM_PROMPT, system_prompt
 from agent_assistant.conversation import Conversation
-from agent_assistant.main import _chat_loop
+from agent_assistant.application import Application
+from agent_assistant.main import run_console
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 
 
@@ -25,15 +25,12 @@ class PersonaTests(unittest.TestCase):
             patch("builtins.input", side_effect=[*commands, "/q"]),
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
-            _chat_loop(
-                self.chat,
-                Mock(),
-                Mock(),
-                self.wake,
-                Lock(),
-                self.interrupt,
-                self.speaker,
-            )
+            app = Application()
+            app.conversation = self.chat
+            app.wake_listener = self.wake
+            app.interrupt = self.interrupt
+            app.speech_synthesizer = self.speaker
+            run_console(app)
         return output.getvalue()
 
     def test_list_and_invalid_choices_do_not_change_models(self):

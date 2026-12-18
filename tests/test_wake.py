@@ -3,9 +3,10 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
+from agent_assistant.application import Application
 from agent_assistant.audio import AudioRecorder
 from agent_assistant.config import PERSONAS
-from agent_assistant.main import run_chat
+from agent_assistant.main import main, run_console
 from agent_assistant.wake import FRAME_MS, SILENCE_MS, WakeListener
 
 
@@ -133,9 +134,9 @@ class WakeTests(unittest.TestCase):
             patch.object(wake, "start"),
             patch("builtins.input", side_effect=["/wake 9", "/mute", "/wake", "/q"]),
         ):
-            from agent_assistant.main import _chat_loop
-
-            _chat_loop(Mock(), recorder, Mock(), wake, Mock(), Mock(), Mock())
+            app = Application()
+            app.wake_listener = wake
+            run_console(app)
             self.assertEqual(wake.start.call_count, 2)
         with wake._stream():
             self.assertEqual(sd.InputStream.call_args.kwargs["device"], 9)
@@ -221,8 +222,9 @@ class WakeTests(unittest.TestCase):
             listener.active = False
 
         with (
-            patch("agent_assistant.main.WakeListener") as factory,
-            patch("agent_assistant.main.voice_window") as window,
+            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.WakeListener") as factory,
+            patch("agent_assistant.application.voice_window") as window,
             patch(
                 "builtins.input", side_effect=["/wake", "/v", "/mute", "/voice", "/q"]
             ),
@@ -231,9 +233,13 @@ class WakeTests(unittest.TestCase):
             listener.start.side_effect = start
             listener.mute.side_effect = mute
             window.side_effect = lambda *_: events.append("manual")
-            chat = Mock()
-            run_chat(chat, Mock(), Mock(), Mock())
-            chat.ask.assert_not_called()
+            with (
+                patch("agent_assistant.application.SpeechRecognizer"),
+                patch("agent_assistant.application.SpeechSynthesizer"),
+                patch("agent_assistant.application.Conversation") as chat,
+            ):
+                main()
+            chat.return_value.ask.assert_not_called()
         self.assertEqual(
             events,
             ["start", "mute", "manual", "start", "mute", "mute", "manual", "mute"],

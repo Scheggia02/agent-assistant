@@ -8,17 +8,21 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.audio import AudioRecorder
-from agent_assistant.audio_config import PUSH_TO_TALK_MIC, WHISPER_THREADS
-from agent_assistant.main import main, run_chat
+from agent_assistant.audio_config import WHISPER_THREADS
+from agent_assistant.main import main
 from agent_assistant.speech_recognizer import SpeechRecognizer
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 
 
 class SpeechTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("agent_assistant.application.DefaultAudioRecorder",
+                                side_effect=lambda: AudioRecorder(7)))
+
     @patch("agent_assistant.hardware.sys.platform", "linux")
-    @patch("agent_assistant.main.SpeechSynthesizer", new=Mock())
-    @patch("agent_assistant.main.run_chat")
-    @patch("agent_assistant.main.SpeechRecognizer")
+    @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
+    @patch("agent_assistant.main.run_console")
+    @patch("agent_assistant.application.SpeechRecognizer")
     def test_whisper_backend_selection(self, recognizer, chat):
         for enabled, device, precision in [
             ("0", "cpu", "int8"),
@@ -33,9 +37,9 @@ class SpeechTests(unittest.TestCase):
                 cpu_fallback=enabled == "1",
             )
 
-    @patch.dict("os.environ", WHISPER_ROCM="1")
-    @patch("agent_assistant.main.SpeechSynthesizer", new=Mock())
-    @patch("agent_assistant.main.run_chat")
+    @patch("agent_assistant.application.whisper_backend", new=lambda: "ROCm")
+    @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
+    @patch("agent_assistant.main.run_console")
     @patch("agent_assistant.speech_recognizer.WhisperModel")
     def test_turbo_uses_local_model_and_keeps_english_on_fallback(self, model, chat):
         with TemporaryDirectory() as folder:
@@ -44,7 +48,7 @@ class SpeechTests(unittest.TestCase):
             model.side_effect = [RuntimeError("GPU unavailable"), Mock()]
             with patch("agent_assistant.speech_recognizer.TURBO_DIR", root):
                 main()
-            recognizer = chat.call_args.args[2]
+            recognizer = chat.call_args.args[0].speech_recognizer
             self.assertEqual(
                 [c.args[0] for c in model.call_args_list], [folder, folder]
             )
@@ -106,12 +110,18 @@ class SpeechTests(unittest.TestCase):
         with (
             patch("builtins.input", side_effect=["/v", "/voice 9", "/v", "/q"]),
             patch(
-                "agent_assistant.main.voice_window",
+                "agent_assistant.application.voice_window",
                 side_effect=lambda mic, *_: devices.append(mic.device),
             ),
         ):
-            run_chat(None, recorder, Mock(), None)
-        self.assertEqual(devices, [PUSH_TO_TALK_MIC, 9, 9])
+            with (
+                patch("agent_assistant.application.DefaultAudioRecorder",
+                      side_effect=[recorder, AudioRecorder(7)]),
+                patch("agent_assistant.application.SpeechRecognizer"),
+                patch("agent_assistant.application.SpeechSynthesizer"),
+            ):
+                main()
+        self.assertEqual(devices, [7, 9, 9])
         self.assertEqual(recorder.device, 8)
 
     @patch("agent_assistant.speech_recognizer.WhisperModel")
@@ -146,13 +156,13 @@ class SpeechTests(unittest.TestCase):
         audio = np.ones(48000, dtype=np.float32) * 0.125
         with (
             patch("agent_assistant.speech_recognizer.WhisperModel") as model,
-            patch("agent_assistant.main.WakeListener") as listener,
+            patch("agent_assistant.application.WakeListener") as listener,
             patch(
-                "agent_assistant.main.voice_window",
+                "agent_assistant.application.voice_window",
                 side_effect=lambda recorder, send, interrupt: send(audio).result(2),
             ),
             patch("builtins.input", side_effect=["/wake", "/v", "/q"]),
-            patch("agent_assistant.main.spoken_reply") as reply,
+            patch("agent_assistant.application.spoken_reply") as reply,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
             transcribe = model.return_value.transcribe
@@ -161,7 +171,8 @@ class SpeechTests(unittest.TestCase):
             wake.stop.is_set.return_value = False
             wake.active = False
             wake.start.side_effect = lambda: listener.call_args.args[1](audio).result(2)
-            run_chat(None, AudioRecorder(7), SpeechRecognizer(), None)
+            with patch("agent_assistant.application.SpeechSynthesizer"):
+                main()
         self.assertEqual(
             [c.kwargs["vad_filter"] for c in transcribe.call_args_list], [False, True]
         )
@@ -245,21 +256,21 @@ class SpeechTests(unittest.TestCase):
             )
             play.assert_called_with(samples, samplerate=24000, blocking=True)
 
-    def test_only_successful_voice_turns_speak_and_playback_failure_is_nonfatal(self):
+    def test_playback_failure_is_nonfatal_and_tts_off_silences_typed_reply(self):
         with (
-            patch("agent_assistant.main.AudioRecorder"),
+            patch("agent_assistant.application.DefaultAudioRecorder"),
             patch(
-                "agent_assistant.main.voice_window",
+                "agent_assistant.application.voice_window",
                 side_effect=lambda recorder, send, interrupt: send(np.ones(8)).result(
                     2
                 ),
             ),
-            patch("agent_assistant.main.SpeechRecognizer") as recognizer,
-            patch("agent_assistant.main.SpeechSynthesizer") as speaker,
-            patch("agent_assistant.main.OllamaClient") as llm,
+            patch("agent_assistant.application.SpeechRecognizer") as recognizer,
+            patch("agent_assistant.application.SpeechSynthesizer") as speaker,
+            patch("agent_assistant.application.OllamaClient") as llm,
             patch(
                 "builtins.input",
-                side_effect=["/v", "/voice", "/v", "/v", "typed", "/q"],
+                side_effect=["/v", "/voice", "/v", "/v", "/tts off", "typed", "/q"],
             ),
             patch("sys.stdout", new_callable=StringIO) as output,
         ):

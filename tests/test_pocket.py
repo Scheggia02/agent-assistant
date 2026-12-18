@@ -1,10 +1,10 @@
 import unittest
-from threading import Lock
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 
-from agent_assistant.main import _chat_loop
+from agent_assistant.application import Application
+from agent_assistant.main import run_console
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 from agent_assistant.voice_effects import apply_effect
 
@@ -21,7 +21,9 @@ class PocketTests(unittest.TestCase):
             engine.return_value.render.return_value = (x, 24000)
             speaker.speak("*Good morning*")
             self.assertIs(play.call_args.args[0], x)
-            _chat_loop(Mock(), Mock(), Mock(), Mock(), Lock(), Mock(), speaker)
+            app = Application()
+            app.speech_synthesizer = speaker
+            run_console(app)
             self.assertEqual(speaker.effect, "C")
             speaker.speak("Again")
             engine.assert_called_once()

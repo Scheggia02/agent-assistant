@@ -8,7 +8,7 @@ import numpy as np
 from ollama import ChatResponse
 
 from agent_assistant.conversation import Conversation
-from agent_assistant.main import run_chat
+from agent_assistant.main import main
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.playback_reference import PlaybackReference
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
@@ -150,13 +150,15 @@ class InterruptionTests(unittest.TestCase):
         recognizer = Mock()
         recognizer.transcribe.side_effect = ["first", "next"]
 
-        def reply(chat, text, speaker, stop):
+        def reply(chat, text, speaker, stop, **kwargs):
             calls.append(text)
             if text == "first":
                 started.set()
                 stop.wait(2)
 
         def commands(prompt):
+            if not factory.return_value.start.called:
+                return "/wake"
             if calls:
                 return "/quit"
             listener = factory.return_value
@@ -171,9 +173,14 @@ class InterruptionTests(unittest.TestCase):
             return "/quit"
 
         with (
-            patch("agent_assistant.main.WakeListener") as factory,
-            patch("agent_assistant.main.spoken_reply", reply),
+            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.WakeListener") as factory,
+            patch("agent_assistant.application.spoken_reply", reply),
             patch("builtins.input", commands),
         ):
-            run_chat(Mock(), Mock(), recognizer, Mock())
+            with (
+                patch("agent_assistant.application.SpeechRecognizer", return_value=recognizer),
+                patch("agent_assistant.application.SpeechSynthesizer"),
+            ):
+                main()
         self.assertEqual(calls, ["first", "next"])

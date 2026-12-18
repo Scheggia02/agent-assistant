@@ -1,5 +1,6 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from queue import SimpleQueue
 from threading import Event
 
@@ -21,14 +22,19 @@ def spoken_reply(
     question: str,
     speaker: SpeechSynthesizer,
     stop: Event | None = None,
+    *,
+    audio_stop: Event | None = None,
+    worker: ThreadPoolExecutor | None = None,
+    background: bool = False,
 ) -> str:
-    """Stream text, render sentences in order and play them concurrently."""
+    """Stream text and optionally leave playback on the session's speech worker."""
     stop = stop or Event()
+    audio_stop = audio_stop or stop
     sentences = SimpleQueue()
     pending = ""
 
     def synthesize():
-        output = ReplyPlayback(speaker.playback, stop)
+        output = ReplyPlayback(speaker.playback, audio_stop)
         try:
             while (sentence := sentences.get()) is not None:
                 if not output.ready():
@@ -49,33 +55,38 @@ def spoken_reply(
         nonlocal pending
         if stop.is_set():
             raise ReplyInterrupted
+        if audio_stop.is_set():
+            return
         *complete, pending = _BOUNDARY.split(pending + text)
         for sentence in complete:
             if sentence.strip():
                 sentences.put(sentence.strip())
 
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        speech = worker.submit(synthesize)
+    def report_error(speech):
+        if error := speech.exception():
+            print(f"Could not speak the reply: {error}")
+
+    pool_context = nullcontext(worker) if worker else ThreadPoolExecutor(max_workers=1)
+    with pool_context as pool:
+        speech = pool.submit(synthesize)
         try:
             answer = stream_reply(conversation, question, on_text=receive)
             if stop.is_set():
+                audio_stop.set()
                 return ""
-            if pending.strip():
+            if not audio_stop.is_set() and pending.strip():
                 sentences.put(pending.strip())
         except ReplyInterrupted:
+            audio_stop.set()
             return ""
         except BaseException:
-            stop.set()
+            audio_stop.set()
             raise
         finally:
             sentences.put(None)
 
-        if error := speech.exception():
-            print(f"Could not speak the reply: {error}")
-            import traceback
-            traceback.print_exception(
-                    type(error),
-                    error,
-                    error.__traceback__,
-                )
+        if background:
+            speech.add_done_callback(report_error)
+        else:
+            report_error(speech)
         return answer
