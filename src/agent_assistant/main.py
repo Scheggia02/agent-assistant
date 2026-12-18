@@ -3,18 +3,20 @@
 import signal
 from contextlib import ExitStack
 
+from prompt_toolkit import PromptSession
+
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
 from agent_assistant.application import Application
 from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, PERSONAS
 from agent_assistant.input_resolver import EInputType, resolve_input
+from agent_assistant.terminal import handle_terminal_session
 from agent_assistant.voice_effects import EFFECTS
 
 
 def _terminate(signum, _):
     raise SystemExit(128 + signum)
-
 
 def main():
     print("Starting local robot assistant...")
@@ -38,13 +40,17 @@ def run_console(app: Application):
     print("Hold Space or the button to speak. Esc returns here.")
     print("/tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.")
     print("/persona to choose a personality, /effect for Pocket TTS filters.")
-    print("/reset or /r to clear chat, /quit or /q to exit.\n")
+    print("/reset or /r to clear chat, /quit or /q to exit.")
 
+    prompt_session = handle_terminal_session("\n- You: ")
     while True:
-        text = input("You: ").strip()
+        text = prompt_session.prompt()
+        print()
+
         if not text:
             app.skip_audio()
             continue
+            
         command, arg = resolve_input(text)
         if arg and command in (EInputType.QUIT, EInputType.RESET_CHAT, EInputType.MUTE):
             print("This command takes no arguments.")
