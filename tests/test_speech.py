@@ -7,9 +7,10 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from agent_assistant.application import Application
 from agent_assistant.audio import AudioRecorder
 from agent_assistant.audio_config import WHISPER_THREADS
-from agent_assistant.main import main
+from agent_assistant.main import main, run_console
 from agent_assistant.speech_recognizer import SpeechRecognizer
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 
@@ -106,23 +107,26 @@ class SpeechTests(unittest.TestCase):
 
     def test_manual_mic_selection_is_independent(self):
         devices = []
-        recorder = AudioRecorder(8)
+        app = Application()
+        self.addCleanup(app.stop)
+        recorder = AudioRecorder(7)
         with (
-            patch("builtins.input", side_effect=["/v", "/voice 9", "/v", "/q"]),
+            patch("agent_assistant.main.handle_terminal_session") as session,
+            patch("agent_assistant.application.DefaultAudioRecorder", return_value=recorder) as factory,
+            patch("agent_assistant.application.SpeechRecognizer"),
+            patch("agent_assistant.application.SpeechSynthesizer"),
             patch(
                 "agent_assistant.application.voice_window",
                 side_effect=lambda mic, *_: devices.append(mic.device),
             ),
         ):
-            with (
-                patch("agent_assistant.application.DefaultAudioRecorder",
-                      side_effect=[recorder, AudioRecorder(7)]),
-                patch("agent_assistant.application.SpeechRecognizer"),
-                patch("agent_assistant.application.SpeechSynthesizer"),
-            ):
-                main()
+            session.return_value.prompt.side_effect = ["/v", "/voice 9", "/v", "/q"]
+            app.start()
+            run_console(app)
+        factory.assert_called_once_with()
+        self.assertIs(app.wake_listener.recorder, recorder)
         self.assertEqual(devices, [7, 9, 9])
-        self.assertEqual(recorder.device, 8)
+        self.assertEqual(app.wake_listener.device, 7)
 
     @patch("agent_assistant.speech_recognizer.WhisperModel")
     def test_filtered_quiet_voice_retries_once_with_vad(self, model):

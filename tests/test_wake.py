@@ -132,9 +132,12 @@ class WakeTests(unittest.TestCase):
         wake = WakeListener(recorder, self.send)
         with (
             patch.object(wake, "start"),
-            patch("builtins.input", side_effect=["/wake 9", "/mute", "/wake", "/q"]),
+            patch("agent_assistant.main.handle_terminal_session") as session,
         ):
+            session.return_value.prompt.side_effect = ["/wake 9", "/mute", "/wake", "/q"]
             app = Application()
+            self.addCleanup(app.stop)
+            app.audio_recorder = recorder
             app.wake_listener = wake
             run_console(app)
             self.assertEqual(wake.start.call_count, 2)

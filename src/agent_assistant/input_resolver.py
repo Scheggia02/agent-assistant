@@ -11,6 +11,7 @@ class EInputType(Enum):
     MUTE = auto()
     TTS = auto()
     PROMPT = auto()
+    HELP = auto()
 
 
 _COMMANDS = {
@@ -28,6 +29,8 @@ _COMMANDS = {
     "/wake": EInputType.WAKE,
     "/mute": EInputType.MUTE,
     "/tts": EInputType.TTS,
+    "/help": EInputType.HELP,
+    "/h": EInputType.HELP,
 }
 
 

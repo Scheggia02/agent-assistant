@@ -31,15 +31,8 @@ def main():
         except (KeyboardInterrupt, EOFError):
             pass
 
-
 def run_console(app: Application):
     print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
-    print("/wake [mic] to listen, /mute to stop, /voice or /v [mic] for push-to-talk.")
-    print("Hold Space or the button to speak. Esc returns here.")
-    print("/tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.")
-    print("/persona to choose a personality, /effect for Pocket TTS filters.")
-    print("/reset or /r to clear chat, /quit or /q to exit.")
-
     prompt_session = handle_terminal_session("\n- You: ")
     while True:
         text = prompt_session.prompt()
@@ -91,6 +84,14 @@ def run_console(app: Application):
                 except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
                     print(f"\nOllama error: {error}")
                     print("Check that Ollama is running and your model is available.\n")
+            case EInputType.HELP:
+                print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
+                print("- /wake [mic] to listen, /mute to stop")
+                print("- /voice [mic] for push-to-talk. Hold Space or the button to speak. Esc returns here.")
+                print("- /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.")
+                print("- /persona to choose a personality, /effect for Pocket TTS filters.")
+                print("- /reset to clear chat")
+                print("- /quit to exit.")
 
 
 def _microphone(app, command, arg):

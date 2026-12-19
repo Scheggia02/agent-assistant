@@ -39,7 +39,6 @@ class Application:
         self._cleanup.callback(llm.close)
         self.conversation = Conversation(llm=llm, system_prompt=SYSTEM_PROMPT)
         self.audio_recorder = DefaultAudioRecorder()
-        self.manual_audio_rec = DefaultAudioRecorder()
 
         backend = whisper_backend()
         gpu = backend != "CPU"
@@ -140,7 +139,8 @@ class Application:
         self.wake_listener.mute()
 
     def push_to_talk(self, device: int | None = None):
-        mic = self.manual_audio_rec
+        # WakeListener keeps its own device selection after startup.
+        mic = self.audio_recorder
         if device is not None:
             mic.device = device
         resume = self.wake_listener.active

@@ -14,7 +14,7 @@ class ConsoleTests(unittest.TestCase):
         app = Application()
         self.addCleanup(app.stop)
         app.wake_listener = Mock(active=False)
-        app.manual_audio_rec = Mock(device=0)
+        app.audio_recorder = Mock(device=0)
         app.conversation = Mock()
         self.assertFalse(app.tts_enabled)
         with patch("agent_assistant.application.voice_window"), patch("builtins.print") as output:
@@ -23,7 +23,8 @@ class ConsoleTests(unittest.TestCase):
                 ("/tts off", False), ("/v", True), ("/tts off", False),
                 ("/wake", True), ("/mute", True), ("/reset", True),
             ]:
-                with patch("builtins.input", side_effect=[command, "/q"]):
+                with patch("agent_assistant.main.handle_terminal_session") as session:
+                    session.return_value.prompt.side_effect = [command, "/q"]
                     run_console(app)
                 self.assertEqual(app.tts_enabled, expected, command)
             output.assert_any_call("Spoken replies on.")
