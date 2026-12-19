@@ -26,7 +26,7 @@ class OllamaFlowTests(unittest.TestCase):
         with patch.dict(os.environ, clear=True):
             defaults = run_path(config.__file__)
             self.assertEqual(defaults["OLLAMA_HOST"], "http://127.0.0.1:11434")
-            self.assertEqual(defaults["OLLAMA_MODEL"], "bonsai-2:latest")
+            self.assertEqual(defaults["OLLAMA_MODEL"], "gemma4:31b")
             os.environ["OLLAMA_MODEL"] = "gemma4:e4b"
             os.environ["OLLAMA_HOST"] = "http://localhost:12345"
             custom = run_path(config.__file__)
@@ -44,10 +44,15 @@ class OllamaFlowTests(unittest.TestCase):
 
     def test_model_options_for_text_and_voice(self):
         reply = ChatResponse(message={"role": "assistant", "content": "OK"})
-        for model, temperature in [
-            ("bonsai-2:latest", 0.95),
-            ("gemma4:e4b", 0.5),
-            ("qwen3.5:9b", 0.5),
+        for model, temperature, top_k in [
+            ("bonsai-2:latest", 0.95, 20),
+            ("bonsai-2:27b", 1.0, 20),
+            ("gemma4:e4b", 0.5, 64),
+            ("gemma4:12b", 0.8, 64),
+            ("gemma4:31b", 1.0, 64),
+            ("qwen3.5:9b", 0.5, 20),
+            ("qwen3.6:27b", 1.0, 20),
+            ("qwen3.6:35b", 0.9, 20),
         ]:
             self.llm.model = model
             self.chat.side_effect = [reply, iter([reply])]
@@ -59,11 +64,15 @@ class OllamaFlowTests(unittest.TestCase):
                 self.assertEqual(
                     request["options"],
                     {
+                        **config.MODEL_OVERRIDES[model],
                         "num_ctx": config.OLLAMA_OPTIONS["num_ctx"],
                         "num_thread": CPU_THREADS,
                         "temperature": temperature,
+                        "top_k": top_k,
+                        "top_p": 0.95,
                     },
                 )
+        self.assertEqual(config.model_options("unlisted"), config.OLLAMA_OPTIONS)
         self.assertEqual(
             config.model_options("bonsai-2"), config.model_options("bonsai-2:latest")
         )

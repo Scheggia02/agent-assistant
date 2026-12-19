@@ -3,8 +3,27 @@ import unittest
 from io import StringIO
 from unittest.mock import Mock, patch
 
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
 from agent_assistant.conversation import Conversation
-from agent_assistant.terminal import status, stream_reply
+from agent_assistant.terminal import handle_terminal_session, status, stream_reply
+
+
+class PromptTests(unittest.TestCase):
+    def test_submit_multiline_and_empty_input(self):
+        with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+            session = handle_terminal_session("You: ")
+            for typed, expected in [
+                ("one\r", "one"),
+                ("one\ntwo\r", "one\ntwo"),
+                ("\x1b[200~one\ntwo\x1b[201~\r", "one\ntwo"),
+                ("\r", ""),
+            ]:
+                with self.subTest(typed=typed):
+                    keys.send_text(typed)
+                    self.assertEqual(session.prompt(), expected)
 
 
 class TerminalTests(unittest.TestCase):

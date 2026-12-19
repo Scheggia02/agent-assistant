@@ -3,8 +3,6 @@
 import signal
 from contextlib import ExitStack
 
-from prompt_toolkit import PromptSession
-
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 

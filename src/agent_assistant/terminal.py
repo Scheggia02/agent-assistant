@@ -1,11 +1,12 @@
 """Transient CLI status and streamed replies for both input modes."""
 import os
-import sys
 import shutil
+import sys
 from contextlib import contextmanager
 from enum import StrEnum
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
 
 from .conversation import Conversation
@@ -34,15 +35,25 @@ class ETerminalStrSpecial(StrEnum):
 _visible = False
 
 def handle_terminal_session(text: str) -> PromptSession:
-    # prompt_toolkit handles multiline history and bracketed paste automatically
+    bindings = KeyBindings()
+
+    @bindings.add("enter")
+    def submit(event):
+        event.current_buffer.validate_and_handle()
+
+    # Mintty normally sends LF (Ctrl+J) for Shift+Enter and CR for Enter.
+    @bindings.add("c-j")
+    def newline(event):
+        event.current_buffer.insert_text("\n")
+
     return PromptSession(
         message=text,
+        key_bindings=bindings,
         style=Style.from_dict({
             "prompt": "bold #ffffff",
             "": "#ffffff",  # typed input
         }),
-        multiline=True,    # Allow multiple lines
-        history=None       # You can add a FileHistory object here later
+        multiline=True,
     )
 
 def print_separator():
