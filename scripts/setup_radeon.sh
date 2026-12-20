@@ -71,7 +71,7 @@ api() { curl --noproxy '*' -fsS --max-time 90 "$url/api/$1" -H 'Content-Type: ap
 curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 1 "$url/api/version" >/dev/null
 unload() { api generate '{"model":"bonsai-2:latest","keep_alive":0}' || true; }
 trap unload EXIT
-api chat '{"model":"bonsai-2:latest","messages":[{"role":"user","content":"Say OK."}],"stream":false,"think":false,"options":{"num_thread":10,"num_ctx":4096,"num_predict":2}}'
+api chat '{"model":"bonsai-2:latest","messages":[{"role":"user","content":"Say OK."}],"stream":false,"think":false,"options":{"num_thread":8,"num_ctx":4096,"num_predict":2}}'
 ollama ps | tee -a "$report"
 sudo journalctl -u ollama.service --invocation=0 -o cat --no-pager | grep -E 'offloaded [0-9]+/|flash_attn[[:space:]]+=|K \(q8_0\):|K \(f16\):' | tee -a "$report" || true
 grep -Eq 'bonsai-2:latest.*100% GPU[[:space:]]+4096' "$report" || { echo "Check GPU placement." >&2; exit 1; }
