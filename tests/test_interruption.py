@@ -11,8 +11,8 @@ from agent_assistant.conversation import Conversation
 from agent_assistant.main import main
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.playback_reference import PlaybackReference
+from agent_assistant.reply import Reply, SpeechStream
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
-from agent_assistant.spoken_reply import spoken_reply
 from agent_assistant.wake import WakeListener
 
 
@@ -100,11 +100,39 @@ class InterruptionTests(unittest.TestCase):
             speaker.speak("Hello.", stop=stop)
         output.assert_not_called()
 
+    def test_cancel_after_final_chunk_discards_the_turn(self):
+        stop = Event()
+        conversation = Conversation(Mock(), "system")
+
+        def generate(query):
+            query.on_text_event("Last chunk")
+            stop.set()
+            return "Last chunk"
+
+        conversation.llm.chat.side_effect = generate
+        reply = Reply(conversation=conversation, question="Hi", stop=stop)
+        self.assertEqual(reply.run(), "")
+        self.assertEqual(conversation.user_promps, [])
+
+    def test_skipping_audio_keeps_the_text_reply(self):
+        speaker = Mock()
+        speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)))
+        conversation = Conversation(Mock(), "system")
+
+        def generate(query):
+            query.on_text_event("Partial")
+            speech.stop.set()
+            query.on_text_event(" answer.")
+            return "Partial answer."
+
+        conversation.llm.chat.side_effect = generate
+        reply = Reply(conversation=conversation, question="Hi", speech=speech, stop=Event())
+        self.assertEqual(reply.run(), "Partial answer.")
+        self.assertEqual(conversation.user_promps[-1]["content"], "Partial answer.")
+        speaker.render.assert_not_called()
+
     def test_interrupt_closes_stream_and_skips_queued_sentences(self):
         stop, started, closed = Event(), Event(), Event()
-        llm = OllamaClient("test")
-        self.addCleanup(llm.client.close)
-        conversation = Conversation(llm, "system")
         speaker = Mock()
 
         def render(text):
@@ -124,11 +152,15 @@ class InterruptionTests(unittest.TestCase):
                 closed.set()
 
         speaker.render.side_effect = render
-        with patch.object(llm.client, "chat", return_value=chunks()):
-            spoken_reply(conversation, "Hello", speaker, stop)
+        with patch("agent_assistant.ollama_client.Client") as client:
+            client.return_value.chat.return_value = chunks()
+            conversation = Conversation(OllamaClient("test"), "system")
+            speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)), stop)
+            reply = Reply(conversation=conversation, question="Hello", speech=speech, stop=stop)
+            self.assertEqual(reply.run(), "")
         self.assertTrue(closed.is_set())
         speaker.render.assert_called_once_with("One.")
-        self.assertEqual(len(conversation.messages), 1)
+        self.assertEqual(conversation.user_promps, [])
 
     def test_wake_listener_interrupts_before_each_cue(self):
         actions = []
@@ -150,13 +182,13 @@ class InterruptionTests(unittest.TestCase):
         recognizer = Mock()
         recognizer.transcribe.side_effect = ["first", "next"]
 
-        def reply(chat, text, speaker, stop, **kwargs):
-            calls.append(text)
-            if text == "first":
+        def reply(turn):
+            calls.append(turn.question)
+            if turn.question == "first":
                 started.set()
-                stop.wait(2)
+                turn.stop.wait(2)
 
-        def commands(prompt):
+        def commands():
             if not factory.return_value.start.called:
                 return "/wake"
             if calls:
@@ -175,9 +207,10 @@ class InterruptionTests(unittest.TestCase):
         with (
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
-            patch("agent_assistant.application.spoken_reply", reply),
-            patch("builtins.input", commands),
+            patch.object(Reply, "run", reply),
+            patch("agent_assistant.main.Terminal.session") as session,
         ):
+            session.return_value.prompt.side_effect = commands
             with (
                 patch("agent_assistant.application.SpeechRecognizer", return_value=recognizer),
                 patch("agent_assistant.application.SpeechSynthesizer"),

@@ -1,9 +1,21 @@
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 
+from httpx import ReadTimeout
 from ollama import Client
 
-from agent_assistant.config import OLLAMA_KEEP_ALIVE, OLLAMA_THINK, model_options
+from agent_assistant.config import (
+    OLLAMA_KEEP_ALIVE,
+    OLLAMA_TIMEOUT_SECONDS,
+    model_options,
+)
+
+
+@dataclass
+class LlmQueryData:
+    messages: list[dict[str, str]]
+    on_text_event: Callable[[str], None] | None = None
 
 
 class OllamaClient:
@@ -11,38 +23,61 @@ class OllamaClient:
         self.model = model
         self.host = host
         self._used = False
-        self.client = Client(host=host)
+        self.thinking_enabled = False
+        self.client = Client(host=host, timeout=OLLAMA_TIMEOUT_SECONDS)
+
+    def set_thinking_enabled(self, is_enabled: bool) -> None:
+        self.thinking_enabled = is_enabled
+
+    def list_models(self) -> list[str]:
+        return sorted(item.model for item in self.client.list().models if item.model)
+
+    def is_current_model(self, name: str) -> bool:
+        return name.removesuffix(":latest") == self.model.removesuffix(":latest")
+
+    def set_model(self, name: str) -> None:
+        self._unload()
+        self.model = name
+
+    def _unload(self) -> None:
+        if not self._used:
+            return
+        self._used = False
+        try:
+            # A separate connection also works after an interrupted stream.
+            with Client(host=self.host, timeout=3.0) as cleanup:
+                cleanup.generate(model=self.model, keep_alive=0, stream=False)
+        except Exception as error:  # noqa: BLE001
+            print(f"Could not unload {self.model}: {error}", file=sys.stderr)
 
     def close(self) -> None:
         """Release this model without shutting down the shared Ollama server."""
         try:
-            if self._used:
-                self._used = False
-                # A separate, short-lived connection also works after an interrupted stream.
-                with Client(host=self.host, timeout=3.0) as cleanup:
-                    cleanup.generate(model=self.model, keep_alive=0, stream=False)
-                    
-        except Exception as error:  # noqa: BLE001
-            print(f"Could not unload {self.model}: {error}", file=sys.stderr)
+            self._unload()
         finally:
             self.client.close()
 
-    def chat(
-        self,
-        messages: list[dict[str, str]],
-        on_text_event: Callable[[str], None] | None = None,
-    ) -> str:
+    def chat(self, query: LlmQueryData) -> str:
         # An interrupted request can still leave a runner loaded on the server.
         self._used = True
+        try:
+            return self._request_reply(query)
+        except ReadTimeout as error:
+            raise ConnectionError(
+                f"No data from {self.model} for {OLLAMA_TIMEOUT_SECONDS}s. "
+                "Use /model to choose a smaller installed model or retry."
+            ) from error
+
+    def _request_reply(self, query: LlmQueryData) -> str:
         response = self.client.chat(
             model=self.model,
-            messages=messages,
-            think=OLLAMA_THINK,
+            messages=query.messages,
+            think=self.thinking_enabled,
             keep_alive=OLLAMA_KEEP_ALIVE,
-            options=model_options(self.model),
-            stream=on_text_event is not None,
+            options=model_options(self.model, self.thinking_enabled),
+            stream=query.on_text_event is not None,
         )
-        if on_text_event is None:
+        if query.on_text_event is None:
             reason = response.done_reason
             answer = (response.message.content or "").strip()
         else:
@@ -53,7 +88,7 @@ class OllamaClient:
                     reason = chunk.done_reason
                     if text := chunk.message.content:
                         parts.append(text)
-                        on_text_event(text)
+                        query.on_text_event(text)
             finally:
                 # Close Ollama's HTTP generator on interruption as well as completion.
                 if close := getattr(response, "close", None):

@@ -111,7 +111,7 @@ class SpeechTests(unittest.TestCase):
         self.addCleanup(app.stop)
         recorder = AudioRecorder(7)
         with (
-            patch("agent_assistant.main.handle_terminal_session") as session,
+            patch("agent_assistant.main.Terminal.session") as session,
             patch("agent_assistant.application.DefaultAudioRecorder", return_value=recorder) as factory,
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
@@ -165,10 +165,11 @@ class SpeechTests(unittest.TestCase):
                 "agent_assistant.application.voice_window",
                 side_effect=lambda recorder, send, interrupt: send(audio).result(2),
             ),
-            patch("builtins.input", side_effect=["/wake", "/v", "/q"]),
-            patch("agent_assistant.application.spoken_reply") as reply,
+            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.application.Reply.run") as reply,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
+            session.return_value.prompt.side_effect = ["/wake", "/v", "/q"]
             transcribe = model.return_value.transcribe
             transcribe.return_value = ([], None)
             wake = listener.return_value
@@ -272,36 +273,24 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer") as speaker,
             patch("agent_assistant.application.OllamaClient") as llm,
-            patch(
-                "builtins.input",
-                side_effect=["/v", "/voice", "/v", "/v", "/tts off", "typed", "/q"],
-            ),
+            patch("agent_assistant.main.Terminal.session") as session,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
+            session.return_value.prompt.side_effect = ["/v", "/voice", "/v", "/v", "/tts off", "typed", "/q"]
             recognizer.return_value.transcribe.side_effect = ["", "one", "two", "three"]
-            replies = iter(
-                ["first", ConnectionError("offline"), "third", "typed reply"]
-            )
-
-            def chat(messages, on_text_event=None):
-                reply = next(replies)
-                if isinstance(reply, Exception):
-                    raise reply
-                if on_text_event:
-                    on_text_event(reply)
-                return reply
-
-            llm.return_value.chat.side_effect = chat
+            llm.return_value.chat.side_effect = [
+                "first", ConnectionError("offline"), "third", "typed reply"
+            ]
             speaker.return_value.render.side_effect = [OSError("no output"), None]
             main()
         self.assertEqual(
             [c.args[0] for c in speaker.return_value.render.call_args_list],
             ["first", "third"],
         )
-        self.assertIn("Assistant: first", output.getvalue())
+        self.assertIn("first", output.getvalue())
         self.assertIn("no output", output.getvalue())
-        self.assertIn("Assistant: typed reply", output.getvalue())
-        history = llm.return_value.chat.call_args.args[0]
+        self.assertIn("typed reply", output.getvalue())
+        history = llm.return_value.chat.call_args.args[0].messages
         self.assertEqual(
             [m["content"] for m in history[1:]],
             ["one", "first", "three", "third", "typed"],

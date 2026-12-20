@@ -9,8 +9,7 @@ from ollama import RequestError, ResponseError
 from agent_assistant.application import Application
 from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, PERSONAS
 from agent_assistant.input_resolver import EInputType, resolve_input
-from agent_assistant.terminal import handle_terminal_session
-from agent_assistant.voice_effects import EFFECTS
+from agent_assistant.terminal import Terminal
 
 
 def _terminate(signum, _):
@@ -33,7 +32,7 @@ def main():
 
 def run_console(app: Application):
     print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
-    prompt_session = handle_terminal_session("\n- You: ")
+    prompt_session = Terminal.session("\n- You: ")
     while True:
         text = prompt_session.prompt()
         print()
@@ -41,7 +40,7 @@ def run_console(app: Application):
         if not text:
             app.skip_audio()
             continue
-            
+
         command, arg = resolve_input(text)
         if arg and command in (EInputType.QUIT, EInputType.RESET_CHAT, EInputType.MUTE):
             print("This command takes no arguments.")
@@ -51,12 +50,15 @@ def run_console(app: Application):
             case EInputType.QUIT:
                 print("Goodbye!")
                 return
+
             case EInputType.RESET_CHAT:
                 app.reset_chat()
                 print("Conversation reset.")
+
             case EInputType.MUTE:
                 app.mute()
                 print("Wake listening off.")
+
             case EInputType.TTS:
                 match arg.lower():
                     case "on" | "off" as setting:
@@ -67,29 +69,41 @@ def run_console(app: Application):
                         print("Use /tts, /tts on or /tts off.")
                         continue
                 print(f"Spoken replies {'on' if app.tts_enabled else 'off'}.")
+
+            case EInputType.THINKING:
+                match arg.lower():
+                    case "on" | "off" as setting:
+                        app.conversation.llm.set_thinking_enabled(setting == "on")
+                    case "":
+                        pass
+                    case _:
+                        print("Use /think, /think on or /think off.")
+                        continue
+
             case EInputType.WAKE | EInputType.PUSH_TO_TALK:
                 _microphone(app, command, arg)
+
             case EInputType.PERSONALITY:
                 _persona(app, arg.lower())
-            case EInputType.EFFECTS:
-                key = arg.upper()
-                if key in EFFECTS:
-                    app.select_effect(key)
-                else:
-                    print(" | ".join(f"/effect {k} {v}" for k, v in EFFECTS.items()))
-                print(f"Pocket TTS effect {app.effect} — {EFFECTS[app.effect]}")
+
+            case EInputType.MODEL:
+                _pick_llm_model(app, arg)
+
             case EInputType.PROMPT:
                 try:
                     app.prompt(arg)
                 except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
                     print(f"\nOllama error: {error}")
                     print("Check that Ollama is running and your model is available.\n")
+
             case EInputType.HELP:
-                print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
+                print(f"Ollama model: {app.conversation.llm.model} | Host: {OLLAMA_HOST}")
                 print("- /wake [mic] to listen, /mute to stop")
                 print("- /voice [mic] for push-to-talk. Hold Space or the button to speak. Esc returns here.")
                 print("- /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.")
-                print("- /persona to choose a personality, /effect for Pocket TTS filters.")
+                print("- /thinking [on|off] for llm thinking mode usage.")
+                print("- /model [model_name] to list installed models or switch models.")
+                print("- /persona to choose a personality.")
                 print("- /reset to clear chat")
                 print("- /quit to exit.")
 
@@ -125,6 +139,32 @@ def _persona(app, key):
         return
     print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
 
+
+def _pick_llm_model(app: Application, name: str):
+    llm = app.conversation.llm
+    try:
+        models = llm.list_models()
+    except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
+        print(f"Cannot list Ollama models: {error}")
+        return
+
+    # Add automaticallly :latest if needed
+    if name and name not in models and f"{name}:latest" in models:
+        name += ":latest"
+    
+    # Search  
+    if name in models:
+        app.select_model(name)
+        print(f"Set Ollama model: {llm.model}")
+        return
+
+    if name:
+        print(f"Model '{name}' is not installed. Keeping {llm.model}.")
+    if not models:
+        print("No models installed in Ollama.")
+    for model in models:
+        marker = "*" if llm.is_current_model(model) else " "
+        print(f"{marker} /model {model}")
 
 if __name__ == "__main__":
     main()

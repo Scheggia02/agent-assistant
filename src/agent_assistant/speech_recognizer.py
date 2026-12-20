@@ -4,7 +4,7 @@ import numpy as np
 from faster_whisper import WhisperModel
 
 from .audio_config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
-from .terminal import clear_status
+from .terminal import Terminal
 
 TURBO_MODEL = "large-v3-turbo"
 TURBO_DIR = MODEL_ROOT / "whisper" / TURBO_MODEL
@@ -59,7 +59,7 @@ class SpeechRecognizer:
         )
 
     def _switch_to_cpu(self, error):
-        clear_status()
+        Terminal.clear_status()
         print(f"Whisper GPU failed ({error}). Switching to CPU INT8.", flush=True)
         self.model = self._load("cpu", "int8")
         self._can_fallback = False
@@ -92,7 +92,7 @@ class SpeechRecognizer:
             if text or info is None:
                 return text
 
-        clear_status()
+        Terminal.clear_status()
         if info.duration_after_vad == 0:
             print(
                 "Speech filter found no voice. Check the push-to-talk mic and input level."

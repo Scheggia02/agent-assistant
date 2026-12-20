@@ -7,8 +7,8 @@ import numpy as np
 import sounddevice as sd
 
 from agent_assistant.playback_reference import PlaybackReference
+from agent_assistant.reply import Reply, SpeechStream
 from agent_assistant.reply_playback import ReplyPlayback
-from agent_assistant.spoken_reply import spoken_reply
 
 
 class ReplyPlaybackTests(unittest.TestCase):
@@ -18,8 +18,8 @@ class ReplyPlaybackTests(unittest.TestCase):
         speaker = Mock(playback=PlaybackReference())
         conversation = Mock()
 
-        def respond(question, on_text_event):
-            on_text_event("First. Second. ")
+        def respond(query):
+            query.on_text_event("First. Second. ")
             return "First. Second."
 
         conversation.ask.side_effect = respond
@@ -35,7 +35,9 @@ class ReplyPlaybackTests(unittest.TestCase):
             patch.object(ReplyPlayback, "enqueue", observe),
             ThreadPoolExecutor(1) as pool,
         ):
-            result = pool.submit(spoken_reply, conversation, "Hello", speaker, stop)
+            speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)), stop)
+            reply = Reply(conversation=conversation, question="Hello", speech=speech, stop=stop)
+            result = pool.submit(reply.run)
             try:
                 # The device hasn't consumed any audio yet.
                 self.assertTrue(second_ready.wait(2))

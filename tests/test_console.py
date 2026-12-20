@@ -23,7 +23,7 @@ class ConsoleTests(unittest.TestCase):
                 ("/tts off", False), ("/v", True), ("/tts off", False),
                 ("/wake", True), ("/mute", True), ("/reset", True),
             ]:
-                with patch("agent_assistant.main.handle_terminal_session") as session:
+                with patch("agent_assistant.main.Terminal.session") as session:
                     session.return_value.prompt.side_effect = [command, "/q"]
                     run_console(app)
                 self.assertEqual(app.tts_enabled, expected, command)
@@ -60,9 +60,11 @@ class ConsoleTests(unittest.TestCase):
             yield "/q"
 
         with (
-            patch("builtins.input", side_effect=commands()),
+            patch("agent_assistant.main.Terminal.session") as session,
             patch("agent_assistant.reply_playback.sd.OutputStream") as stream,
         ):
+            session.return_value.prompt.side_effect = commands()
+
             def start():
                 # Simulate a finite clip if playback accidentally becomes synchronous.
                 timer = Timer(3, stream.call_args.kwargs["finished_callback"])
@@ -79,14 +81,15 @@ class ConsoleTests(unittest.TestCase):
                 app.stop()
         self.assertEqual(stream.return_value.abort.call_count, 3)
         self.assertEqual(
-            [message["content"] for message in app.conversation.messages[1:]],
+            [message["content"] for message in app.conversation.user_promps],
             ["one", "First.", "two", "Second.", "three", "Third."],
         )
 
     def test_commands_and_prompt_preserve_arguments(self):
         app = Mock(spec=Application)
         commands = [" /WAKE 0 ", "/V 7", "Keep  this Case", "/unknown text", "/exit"]
-        with patch("builtins.input", side_effect=commands), patch("builtins.print"):
+        with patch("agent_assistant.main.Terminal.session") as session, patch("builtins.print"):
+            session.return_value.prompt.side_effect = commands
             run_console(app)
         app.start_wake.assert_called_once_with(0)
         app.push_to_talk.assert_called_once_with(7)
@@ -98,7 +101,8 @@ class ConsoleTests(unittest.TestCase):
     def test_invalid_commands_do_not_change_state_or_reach_ollama(self):
         app = Mock(spec=Application)
         commands = ["/wake -1", "/voice 2 3", "/reset extra", "/quit later", "/q"]
-        with patch("builtins.input", side_effect=commands), patch("builtins.print"):
+        with patch("agent_assistant.main.Terminal.session") as session, patch("builtins.print"):
+            session.return_value.prompt.side_effect = commands
             run_console(app)
         self.assertEqual(app.method_calls, [])
 

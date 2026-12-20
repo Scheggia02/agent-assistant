@@ -4,7 +4,6 @@ from unittest.mock import patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.main import run_console
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 from agent_assistant.voice_effects import apply_effect
 
@@ -15,7 +14,6 @@ class PocketTests(unittest.TestCase):
         with (
             patch("agent_assistant.speech_synthesizer.PocketEngine") as engine,
             patch("agent_assistant.speech_synthesizer.sd.play") as play,
-            patch("builtins.input", side_effect=["/effect c", "/effect wrong", "/q"]),
         ):
             speaker = SpeechSynthesizer(engine="pocket", voice="alba", effect="A")
             engine.return_value.render.return_value = (x, 24000)
@@ -23,7 +21,7 @@ class PocketTests(unittest.TestCase):
             self.assertIs(play.call_args.args[0], x)
             app = Application()
             app.speech_synthesizer = speaker
-            run_console(app)
+            app.select_effect("C")
             self.assertEqual(speaker.effect, "C")
             speaker.speak("Again")
             engine.assert_called_once()

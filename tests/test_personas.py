@@ -4,9 +4,9 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from agent_assistant.application import Application
 from agent_assistant.config import PERSONAS, SYSTEM_PROMPT, system_prompt
 from agent_assistant.conversation import Conversation
-from agent_assistant.application import Application
 from agent_assistant.main import run_console
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
 
@@ -22,9 +22,10 @@ class PersonaTests(unittest.TestCase):
 
     def commands(self, *commands):
         with (
-            patch("builtins.input", side_effect=[*commands, "/q"]),
+            patch("agent_assistant.main.Terminal.session") as session,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
+            session.return_value.prompt.side_effect = [*commands, "/q"]
             app = Application()
             app.conversation = self.chat
             app.wake_listener = self.wake
@@ -45,14 +46,15 @@ class PersonaTests(unittest.TestCase):
         self.commands(
             "remember this", "/persona TARS", "next", "/persona iris", "/reset"
         )
-        messages = self.llm.chat.call_args.args[0]
+        messages = self.llm.chat.call_args.args[0].messages
         self.assertEqual(messages[0]["content"], system_prompt("tars"))
         self.assertEqual(
             [m["content"] for m in messages[1:]], ["remember this", "Done", "next"]
         )
         self.assertEqual(
-            self.chat.messages, [{"role": "system", "content": system_prompt("iris")}]
+            self.chat.system_prompts, [{"role": "system", "content": system_prompt("iris")}]
         )
+        self.assertEqual(self.chat.user_promps, [])
         self.speaker.select_voice.assert_called_with(PERSONAS["iris"])
         self.assertEqual(self.interrupt.call_count, 2)
 
@@ -99,7 +101,7 @@ class PersonaTests(unittest.TestCase):
         self.speaker.select_voice.side_effect = FileNotFoundError("missing voice")
         self.assertIn("Keeping Jarvis", self.commands("/persona iris"))
         self.wake.set_persona.assert_not_called()
-        self.assertEqual(self.chat.messages[0]["content"], SYSTEM_PROMPT)
+        self.assertEqual(self.chat.system_prompts[0]["content"], SYSTEM_PROMPT)
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_voice_changes_reuse_kokoro_and_echo_reference(self, exists):

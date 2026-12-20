@@ -11,7 +11,7 @@ import sounddevice as sd
 
 from .audio_config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
 from .config import PERSONAS
-from .terminal import clear_status
+from .terminal import Terminal
 
 FRAME_MS = 80
 SILENCE_MS = 1440
@@ -235,7 +235,7 @@ class WakeListener:
                 if playing:
                     pcm = self.playback.suppress(pcm)
                 if self.detector.predict(pcm):
-                    clear_status()
+                    Terminal.clear_status()
                     print("Wake phrase detected.", flush=True)
                     return True
                 if self.debug and playing:

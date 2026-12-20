@@ -6,10 +6,11 @@ class EInputType(Enum):
     RESET_CHAT = auto()
     PUSH_TO_TALK = auto()
     PERSONALITY = auto()
-    EFFECTS = auto()
     WAKE = auto()
     MUTE = auto()
     TTS = auto()
+    THINKING = auto()
+    MODEL = auto()
     PROMPT = auto()
     HELP = auto()
 
@@ -24,11 +25,12 @@ _COMMANDS = {
     "/v": EInputType.PUSH_TO_TALK,
     "/persona": EInputType.PERSONALITY,
     "/p": EInputType.PERSONALITY,
-    "/effect": EInputType.EFFECTS,
-    "/effects": EInputType.EFFECTS,
     "/wake": EInputType.WAKE,
     "/mute": EInputType.MUTE,
     "/tts": EInputType.TTS,
+    "/think": EInputType.THINKING,
+    "/thinking": EInputType.THINKING,
+    "/model": EInputType.MODEL,
     "/help": EInputType.HELP,
     "/h": EInputType.HELP,
 }

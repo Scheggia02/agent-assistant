@@ -9,10 +9,14 @@ TTS_VOICE = jarvis.TTS_VOICE
 TTS_SPEED = jarvis.TTS_SPEED
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:31b")
-OLLAMA_THINK = False
+QWEN_4B = "qwen3.5:4b"
+QWEN_9B = "qwen3.5:9b"
+QWEN_Q4 = "qwen3.5:9b-q4_K_M"
+QWEN_Q6 = "hf.co/unsloth/Qwen3.5-9B-GGUF:Q6_K"
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", QWEN_9B)
 OLLAMA_KEEP_ALIVE = "5m"
-OLLAMA_OPTIONS = {"num_ctx": 16384, "num_thread": CPU_THREADS}
+OLLAMA_TIMEOUT_SECONDS = 120  # Maximum idle time between network reads.
+OLLAMA_OPTIONS = {"num_ctx": 4096, "num_thread": CPU_THREADS}
 REPLY_RESERVE_TOKENS = 2048
 
 # Shared by text and voice. Ollama supplies any omitted settings.
@@ -26,9 +30,6 @@ MODEL_OVERRIDES = {
     "gemma4:e4b": {"temperature": 0.5, "top_k": 64, "top_p": 0.95},
     "gemma4:12b": {"temperature": 0.8, "top_k": 64, "top_p": 0.95},
     "gemma4:31b": {"temperature": 1.0, "top_k": 64, "top_p": 0.95},
-    "qwen3.5:9b": {
-        "temperature": 0.5, "top_k": 20, "top_p": 0.95, "presence_penalty": 1.5,
-    },
     "qwen3.6:27b": {
         "temperature": 1.0, "top_k": 20, "top_p": 0.95, "min_p": 0.0,
         "presence_penalty": 0.0, "repeat_penalty": 1.0,
@@ -40,8 +41,27 @@ MODEL_OVERRIDES = {
 }
 
 
-def model_options(model: str) -> dict[str, int | float]:
-    tag = model if ":" in model else f"{model}:latest"
+# Shared Qwen 3.5 sampling and context for the assistant and study benchmark.
+QWEN_MODELS = {
+    "qwen3.5", QWEN_4B, QWEN_9B, "qwen3.5:latest", QWEN_Q4.lower(), QWEN_Q6.lower(),
+}
+
+
+def model_options(model: str, thinking: bool = False) -> dict[str, int | float]:
+    tag = model.lower()
+    if tag in QWEN_MODELS:
+        return {
+            **OLLAMA_OPTIONS,
+            "num_ctx": 8192,
+            "temperature": 1.0 if thinking else 0.7,
+            "top_p": 0.95 if thinking else 0.8,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": 1.5,
+            "repeat_penalty": 1.0,
+        }
+    if tag not in MODEL_OVERRIDES:
+        tag = f"{tag}:latest"
     return {**OLLAMA_OPTIONS, **MODEL_OVERRIDES.get(tag, {})}
 
 

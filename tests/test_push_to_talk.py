@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import Mock, call, patch
 
@@ -9,7 +10,7 @@ from agent_assistant.audio import AudioRecorder
 from agent_assistant.conversation import Conversation
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.push_to_talk import voice_window
-from agent_assistant.spoken_reply import spoken_reply
+from agent_assistant.reply import Reply, SpeechStream
 
 
 class PushToTalkTests(unittest.TestCase):
@@ -97,10 +98,9 @@ class PushToTalkTests(unittest.TestCase):
 
 class StreamingTests(unittest.TestCase):
     def setUp(self):
-        self.llm = OllamaClient("test")
-        self.addCleanup(self.llm.client.close)
-        self.chat = self.enterContext(patch.object(self.llm.client, "chat"))
-        self.conversation = Conversation(self.llm, "system")
+        client = self.enterContext(patch("agent_assistant.ollama_client.Client"))
+        self.chat = client.return_value.chat
+        self.conversation = Conversation(OllamaClient("test"), "system")
 
     def test_speaks_before_end_and_preserves_history(self):
         started = Event()
@@ -114,13 +114,14 @@ class StreamingTests(unittest.TestCase):
                 yield ChatResponse(message={"role": "assistant", "content": part})
 
         self.chat.return_value = chunks()
-        spoken_reply(self.conversation, "Hello", speaker)
+        speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)))
+        Reply(conversation=self.conversation, question="Hello", speech=speech, stop=Event()).run()
         self.assertTrue(self.chat.call_args.kwargs["stream"])
         self.assertEqual(
             speaker.render.call_args_list, [call("It's 3.14."), call("Second sentence")]
         )
         self.assertEqual(
-            self.conversation.messages[-1]["content"], "It's 3.14. Second sentence"
+            self.conversation.user_promps[-1]["content"], "It's 3.14. Second sentence"
         )
 
     def test_failed_stream_does_not_commit_partial_reply(self):
@@ -130,5 +131,6 @@ class StreamingTests(unittest.TestCase):
 
         self.chat.return_value = chunks()
         with self.assertRaises(ConnectionError):
-            spoken_reply(self.conversation, "Hi", Mock())
-        self.assertEqual(len(self.conversation.messages), 1)
+            speech = SpeechStream(Mock(), self.enterContext(ThreadPoolExecutor(1)))
+            Reply(conversation=self.conversation, question="Hi", speech=speech, stop=Event()).run()
+        self.assertEqual(self.conversation.user_promps, [])

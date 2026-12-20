@@ -132,7 +132,7 @@ class WakeTests(unittest.TestCase):
         wake = WakeListener(recorder, self.send)
         with (
             patch.object(wake, "start"),
-            patch("agent_assistant.main.handle_terminal_session") as session,
+            patch("agent_assistant.main.Terminal.session") as session,
         ):
             session.return_value.prompt.side_effect = ["/wake 9", "/mute", "/wake", "/q"]
             app = Application()
@@ -228,10 +228,9 @@ class WakeTests(unittest.TestCase):
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch("agent_assistant.application.voice_window") as window,
-            patch(
-                "builtins.input", side_effect=["/wake", "/v", "/mute", "/voice", "/q"]
-            ),
+            patch("agent_assistant.main.Terminal.session") as session,
         ):
+            session.return_value.prompt.side_effect = ["/wake", "/v", "/mute", "/voice", "/q"]
             listener = factory.return_value
             listener.start.side_effect = start
             listener.mute.side_effect = mute

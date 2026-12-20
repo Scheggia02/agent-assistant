@@ -1,14 +1,16 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
+from threading import Event
 from unittest.mock import Mock, patch
 
 from ollama import ChatResponse
 
 from agent_assistant.config import OLLAMA_OPTIONS
-from agent_assistant.conversation import Conversation
-from agent_assistant.ollama_client import OllamaClient
+from agent_assistant.conversation import Conversation, UserQueryData
+from agent_assistant.ollama_client import LlmQueryData, OllamaClient
 from agent_assistant.pocket import split_text
-from agent_assistant.spoken_reply import spoken_reply
+from agent_assistant.reply import Reply, SpeechStream
 
 
 class LongReplyTests(unittest.TestCase):
@@ -16,24 +18,25 @@ class LongReplyTests(unittest.TestCase):
         llm = Mock()
         conversation = Conversation(llm, "persona")
         llm.chat.return_value = "old " * OLLAMA_OPTIONS["num_ctx"]
-        conversation.ask("old question")
+        conversation.ask(UserQueryData("old question"))
         llm.chat.return_value = "recent answer"
-        conversation.ask("recent question")
-        history = conversation.messages.copy()
+        conversation.ask(UserQueryData("recent question"))
+        history = conversation.user_promps.copy()
         llm.chat.side_effect = [ConnectionError(), "OK"]
         with self.assertRaises(ConnectionError):
-            conversation.ask("retry")
-        self.assertEqual(conversation.messages, history)
-        conversation.ask("retry", on_text_event=Mock())
+            conversation.ask(UserQueryData("retry"))
+        self.assertEqual(conversation.user_promps, history)
+        conversation.ask(UserQueryData("retry"))
         self.assertEqual(
-            [m["content"] for m in llm.chat.call_args.args[0]],
+            [m["content"] for m in llm.chat.call_args.args[0].messages],
             ["persona", "recent question", "recent answer", "retry"],
         )
-        self.assertEqual(len(conversation.messages), 5)
+        self.assertEqual(
+            [m["content"] for m in conversation.user_promps],
+            ["recent question", "recent answer", "retry", "OK"],
+        )
 
     def test_length_notice_is_not_spoken(self):
-        client = OllamaClient("test")
-        self.addCleanup(client.client.close)
         response = ChatResponse(
             message={"role": "assistant", "content": "partial"},
             done=True,
@@ -41,10 +44,11 @@ class LongReplyTests(unittest.TestCase):
         )
         chunks = []
         with (
-            patch.object(client.client, "chat", return_value=iter([response])),
+            patch("agent_assistant.ollama_client.Client") as client,
             patch("sys.stderr", new_callable=StringIO) as errors,
         ):
-            client.chat([], chunks.append)
+            client.return_value.chat.return_value = iter([response])
+            OllamaClient("test").chat(LlmQueryData([], chunks.append))
         self.assertEqual(chunks, ["partial"])
         self.assertIn("token limit", errors.getvalue())
 
@@ -56,7 +60,7 @@ class LongReplyTests(unittest.TestCase):
         data = "0123456789" * 25
         self.assertEqual("".join(split_text(data, lambda x: len(x) <= 50)), data)
 
-    @patch("agent_assistant.spoken_reply.ReplyPlayback")
+    @patch("agent_assistant.reply.ReplyPlayback")
     def test_audio_parts_queue_before_next_render(self, playback):
         output = playback.return_value
         speaker = Mock(engine="pocket")
@@ -70,5 +74,6 @@ class LongReplyTests(unittest.TestCase):
         chat = Mock()
         chat.ask.return_value = "A long sentence."
         with patch("sys.stdout", new_callable=StringIO):
-            spoken_reply(chat, "Hi", speaker)
+            speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)))
+            Reply(conversation=chat, question="Hi", speech=speech, stop=Event()).run()
         self.assertEqual(output.enqueue.call_count, 2)

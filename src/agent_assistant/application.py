@@ -15,10 +15,10 @@ from agent_assistant.conversation import Conversation
 from agent_assistant.hardware import whisper_backend
 from agent_assistant.ollama_client import OllamaClient
 from agent_assistant.push_to_talk import voice_window
+from agent_assistant.reply import Reply, SpeechStream
 from agent_assistant.speech_recognizer import TURBO_MODEL, SpeechRecognizer
 from agent_assistant.speech_synthesizer import SpeechSynthesizer
-from agent_assistant.spoken_reply import ReplyInterrupted, spoken_reply
-from agent_assistant.terminal import status, stream_reply
+from agent_assistant.terminal import Terminal
 from agent_assistant.wake import WakeListener
 
 
@@ -83,33 +83,32 @@ class Application:
     def skip_audio(self):
         self._audio_stop.set()
 
-    def _reply(self, text, stop=None):
-        if not self.tts_enabled:
-            # A second wake phrase can still cancel a silent voice turn.
-            def check_cancelled(_):
-                if stop is not None and stop.is_set():
-                    raise ReplyInterrupted
+    def _reply(self, text: str, stop: Event | None = None) -> str:
+        speech = None
+        if self.tts_enabled:
+            self.skip_audio()
+            speech = SpeechStream(self.speech_synthesizer, self._speech_worker)
+            self._audio_stop = speech.stop
 
-            try:
-                return stream_reply(self.conversation, text, on_text=check_cancelled)
-            except ReplyInterrupted:
-                return ""
-
-        self.skip_audio()
-        self._audio_stop = Event()
-        return spoken_reply(
-            self.conversation,
-            text,
-            self.speech_synthesizer,
-            stop,
-            audio_stop=self._audio_stop,
-            worker=self._speech_worker,
-            background=stop is None,
-        )
+        return Reply(
+            conversation=self.conversation,
+            question=text,
+            assistant_name=PERSONAS[self.persona].name,
+            stop=stop,
+            speech=speech,
+        ).run()
 
     def reset_chat(self):
         with self._turn:
             self.conversation.reset()
+
+    def select_model(self, name: str):
+        llm = self.conversation.llm
+        if llm.is_current_model(name):
+            return
+        self.interrupt()
+        with self._turn:
+            llm.set_model(name)
 
     def select_persona(self, key: str):
         profile = PERSONAS[key]
@@ -180,7 +179,7 @@ class Application:
                     print(f"Voice turn failed: {error}")
 
     def _process_voice(self, audio, stop, speech_confirmed):
-        with status("Transcribing..."):
+        with Terminal.status("Transcribing..."):
             # Wake capture already confirmed speech with Silero.
             text = self.speech_recognizer.transcribe(
                 self.audio_recorder.resample(audio), vad_filter=not speech_confirmed

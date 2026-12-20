@@ -7,7 +7,8 @@ from pathlib import Path
 
 import psutil
 
-CPU_THREADS = psutil.cpu_count(logical=False) or max(1, (os.cpu_count() or 1) // 2)
+PHYSICAL_CORES = psutil.cpu_count(logical=False) or max(1, (os.cpu_count() or 1) // 2)
+CPU_THREADS = min(8, PHYSICAL_CORES)
 ROCM_LAUNCHER = Path(__file__).resolve().parents[2] / "scripts" / "rocm.sh"
 _DLL_HANDLES = []
 

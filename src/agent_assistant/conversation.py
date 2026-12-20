@@ -1,11 +1,26 @@
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from threading import Event
 
-from agent_assistant.config import OLLAMA_OPTIONS, REPLY_RESERVE_TOKENS
+from agent_assistant.config import REPLY_RESERVE_TOKENS, model_options
+from agent_assistant.ollama_client import LlmQueryData, OllamaClient
 
 # Allow for role markers and the model's chat template on each message.
 MESSAGE_OVERHEAD = 16
 WORD_CHARS_PER_TOKEN = 4
 _TOKEN_PARTS = re.compile(r"[a-zA-Z]+|[^ \t]")
+
+
+class ReplyInterrupted(Exception):
+    """Cancel a turn without saving an incomplete answer."""
+
+
+@dataclass
+class UserQueryData:
+    text: str
+    on_text_event: Callable[[str], None] | None = None
+    stop: Event | None = None
 
 
 def estimated_tokens(text: str) -> int:
@@ -19,52 +34,62 @@ def estimated_tokens(text: str) -> int:
             total += len(part.encode())
     return total
 
+def store_prompt(prompt_list: list[dict[str, str]], role: str, content: str) -> None:
+    prompt_list.append(
+        {
+            "role": role,
+            "content": content,
+        }
+    )
 
 class Conversation:
-    def __init__(self, llm, system_prompt: str):
+    def __init__(self, llm: OllamaClient, system_prompt: str):
         self.llm = llm
-        self.messages: list[dict[str, str]] = []
-        self.store_message("system", system_prompt)
+        self.system_prompts: list[dict[str, str]] = []
+        self.user_promps: list[dict[str, str]] = []
+        self.store_system_prompt(system_prompt)
 
-    def store_message(self, role_text: str, content_text: str) -> None:
-        self.messages.append(
-            {
-                "role": role_text,
-                "content": content_text,
-            }
-        )
+    def store_system_prompt(self, content_text: str) -> None:
+        store_prompt(self.system_prompts, "system", content_text)
 
-    def ask(self, user_text: str, on_text_event=None) -> str:
-        user_message = {"role": "user", "content": user_text}
+    def store_user_prompt(self, content_text: str) -> None:
+        store_prompt(self.user_promps, "user", content_text)
+
+    def ask(self, user_query: UserQueryData) -> str:
+        user_message = {"role": "user", "content": user_query.text}
         # Keep the system message and current question, then fit the newest
         # complete exchanges. Do not change history if the request fails.
-        system = self.messages[0]
+        system = self.system_prompts
         remaining = (
-            OLLAMA_OPTIONS["num_ctx"]
+            model_options(self.llm.model, self.llm.thinking_enabled)["num_ctx"]
             - REPLY_RESERVE_TOKENS
-            - estimated_tokens(system["content"])
-            - estimated_tokens(user_text)
+            - sum(estimated_tokens(prompt["content"]) for prompt in system)
+            - estimated_tokens(user_query.text)
         )
-        start = len(self.messages)
-        while start >= 3:
-            pair = self.messages[start - 2 : start]
+
+        start = len(self.user_promps)
+        while start >= 2:
+            pair = self.user_promps[start - 2 : start]
             remaining -= sum(estimated_tokens(m["content"]) for m in pair)
             if remaining < 0:
                 break
             start -= 2
-        messages = [system, *self.messages[start:], user_message]
-        answer = (
-            self.llm.chat(messages)
-            if on_text_event is None
-            else self.llm.chat(messages, on_text_event=on_text_event)
-        )
 
-        self.messages = [*messages, {"role": "assistant", "content": answer}]
+        # Send llm query and get its answer
+        history = self.user_promps[start:]
+        llm_query = LlmQueryData(
+            messages=[*system, *history, user_message],
+            on_text_event=user_query.on_text_event,
+        )
+        answer = self.llm.chat(llm_query)
+        if user_query.stop and user_query.stop.is_set():
+            raise ReplyInterrupted
+
+        self.user_promps = [*history, user_message, {"role": "assistant", "content": answer}]
         return answer
 
     def set_system_prompt(self, prompt: str) -> None:
-        self.messages[0] = {"role": "system", "content": prompt}
+        self.system_prompts[0] = {"role": "system", "content": prompt}
 
     def reset(self):
-        system_message = self.messages[0]
-        self.messages = [system_message]
+        self.user_promps.clear()
