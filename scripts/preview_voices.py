@@ -4,7 +4,7 @@ from argparse import ArgumentParser
 from time import sleep
 
 from agent_assistant.config import PERSONAS
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 
 def main():

@@ -6,18 +6,20 @@ from unittest.mock import Mock, call, patch
 import numpy as np
 from ollama import ChatResponse
 
-from agent_assistant.audio import AudioRecorder
-from agent_assistant.conversation import Conversation
-from agent_assistant.ollama_client import OllamaClient
-from agent_assistant.push_to_talk import voice_window
-from agent_assistant.reply import Reply, SpeechStream
+from agent_assistant.audio.recorder import AudioRecorder
+from agent_assistant.interfaces.push_to_talk import voice_window
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.llm.ollama_client import OllamaClient
+from agent_assistant.llm.reply import Reply, SpeechStream
 
 
 class PushToTalkTests(unittest.TestCase):
     def setUp(self):
         tk = self.enterContext(patch.dict("sys.modules", tkinter=Mock()))
         self.window = tk["tkinter"].Tk.return_value
-        self.stream = self.enterContext(patch("agent_assistant.push_to_talk.sd.InputStream"))
+        self.stream = self.enterContext(
+            patch("agent_assistant.interfaces.push_to_talk.sd.InputStream")
+        )
         self.events = {}
         tk["tkinter"].Label.return_value.bind.side_effect = self.events.__setitem__
         self.received = []
@@ -90,7 +92,7 @@ class PushToTalkTests(unittest.TestCase):
 
 class StreamingTests(unittest.TestCase):
     def setUp(self):
-        client = self.enterContext(patch("agent_assistant.ollama_client.Client"))
+        client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client"))
         self.chat = client.return_value.chat
         self.conversation = Conversation(OllamaClient("test"), "system")
 

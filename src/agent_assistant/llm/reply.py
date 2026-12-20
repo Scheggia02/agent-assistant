@@ -10,10 +10,10 @@ from dataclasses import dataclass, field
 from queue import SimpleQueue
 from threading import Event
 
-from .conversation import Conversation, ReplyInterrupted, UserQueryData
-from .reply_playback import ReplyPlayback
-from .speech_synthesizer import SpeechSynthesizer
-from .terminal import Terminal
+from agent_assistant.audio.playback import ReplyPlayback
+from agent_assistant.interfaces.terminal import Terminal
+from agent_assistant.llm.conversation import Conversation, ReplyInterrupted, UserQueryData
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 # Wait for whitespace so decimal points and partial tokens stay intact.
 _BOUNDARY = re.compile(r"(?<=[.!?])\s+|\n+")

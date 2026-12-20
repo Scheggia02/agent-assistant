@@ -8,17 +8,17 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.audio import AudioRecorder
-from agent_assistant.audio_config import WHISPER_THREADS
-from agent_assistant.main import main, run_console
-from agent_assistant.speech_recognizer import SpeechRecognizer
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
+from agent_assistant.audio.config import WHISPER_THREADS
+from agent_assistant.audio.recorder import AudioRecorder
+from agent_assistant.interfaces.cli import main, run_console
+from agent_assistant.speech.recognizer import SpeechRecognizer
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 
 class SpeechTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(
-            patch("agent_assistant.ollama_client.OllamaClient.list_models", return_value=[])
+            patch("agent_assistant.llm.ollama_client.OllamaClient.list_models", return_value=[])
         )
         self.enterContext(
             patch(
@@ -29,7 +29,7 @@ class SpeechTests(unittest.TestCase):
 
     @patch("agent_assistant.hardware.sys.platform", "linux")
     @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
-    @patch("agent_assistant.main.run_console")
+    @patch("agent_assistant.interfaces.cli.run_console")
     @patch("agent_assistant.application.SpeechRecognizer")
     def test_whisper_backend_selection(self, recognizer, chat):
         for enabled, device, precision in [
@@ -47,14 +47,14 @@ class SpeechTests(unittest.TestCase):
 
     @patch("agent_assistant.application.whisper_backend", new=lambda: "ROCm")
     @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
-    @patch("agent_assistant.main.run_console")
-    @patch("agent_assistant.speech_recognizer.WhisperModel")
+    @patch("agent_assistant.interfaces.cli.run_console")
+    @patch("agent_assistant.speech.recognizer.WhisperModel")
     def test_turbo_uses_local_model_and_keeps_english_on_fallback(self, model, chat):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "model.bin").touch()
             model.side_effect = [RuntimeError("GPU unavailable"), Mock()]
-            with patch("agent_assistant.speech_recognizer.TURBO_DIR", root):
+            with patch("agent_assistant.speech.recognizer.TURBO_DIR", root):
                 main(preferences_path=None)
             recognizer = chat.call_args.args[0].speech_recognizer
             self.assertEqual([c.args[0] for c in model.call_args_list], [folder, folder])
@@ -69,7 +69,7 @@ class SpeechTests(unittest.TestCase):
                 audio, language="en", beam_size=5, vad_filter=False
             )
 
-    @patch("agent_assistant.speech_recognizer.WhisperModel")
+    @patch("agent_assistant.speech.recognizer.WhisperModel")
     def test_gpu_load_failure_switches_to_cpu(self, model):
         model.side_effect = [RuntimeError("GPU unavailable"), Mock()]
         recognizer = SpeechRecognizer(
@@ -81,7 +81,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(model.call_args.kwargs["cpu_threads"], 10)
         self.assertIsNotNone(recognizer.model)
 
-    @patch("agent_assistant.speech_recognizer.WhisperModel")
+    @patch("agent_assistant.speech.recognizer.WhisperModel")
     def test_retry_original_audio_after_partial_gpu_output(self, model):
         def broken_segments():
             yield SimpleNamespace(text="partial")
@@ -101,7 +101,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(cpu.transcribe.call_count, 2)
         cpu.transcribe.assert_called_with(audio, language="en", beam_size=5, vad_filter=False)
 
-    @patch("agent_assistant.speech_recognizer.WhisperModel")
+    @patch("agent_assistant.speech.recognizer.WhisperModel")
     def test_benchmark_gpu_failure_does_not_fall_back(self, model):
         model.side_effect = RuntimeError("GPU unavailable")
         with self.assertRaises(RuntimeError):
@@ -114,7 +114,7 @@ class SpeechTests(unittest.TestCase):
         self.addCleanup(app.stop)
         recorder = AudioRecorder(7)
         with (
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("agent_assistant.application.sd.check_input_settings"),
             patch("agent_assistant.application.input_devices", return_value={9: "USB Mic"}),
             patch(
@@ -135,7 +135,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(devices, [7, 9, 9])
         self.assertEqual(app.wake_listener.mic_label, 9)
 
-    @patch("agent_assistant.speech_recognizer.WhisperModel")
+    @patch("agent_assistant.speech.recognizer.WhisperModel")
     def test_filtered_quiet_voice_retries_once_with_vad(self, model):
         recognizer = SpeechRecognizer()
         audio = np.full(16000, 0.001, dtype=np.float32)
@@ -153,7 +153,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(decode.call_args.kwargs["language"], "en")
         np.testing.assert_allclose(decode.call_args.args[0], audio * 8)
 
-    @patch("agent_assistant.speech_recognizer.WhisperModel")
+    @patch("agent_assistant.speech.recognizer.WhisperModel")
     def test_single_loud_click_is_not_retried(self, model):
         recognizer = SpeechRecognizer()
         audio = np.zeros(142560, dtype=np.float32)
@@ -166,13 +166,13 @@ class SpeechTests(unittest.TestCase):
     def test_only_manual_recordings_need_whisper_vad(self):
         audio = np.ones(48000, dtype=np.float32) * 0.125
         with (
-            patch("agent_assistant.speech_recognizer.WhisperModel") as model,
+            patch("agent_assistant.speech.recognizer.WhisperModel") as model,
             patch("agent_assistant.application.WakeListener") as listener,
             patch(
                 "agent_assistant.application.voice_window",
                 side_effect=lambda recorder, send, interrupt: send(audio).result(2),
             ),
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("agent_assistant.application.Reply.run") as reply,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
@@ -192,7 +192,7 @@ class SpeechTests(unittest.TestCase):
     def test_missing_voice_preserves_loaded_engine(self):
         from agent_assistant.config import PERSONAS
 
-        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+        with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket", voice="current")
         speaker.model = loaded = Mock()
         with (
@@ -209,7 +209,7 @@ class SpeechTests(unittest.TestCase):
 
     def test_asterisks_are_silent_in_both_engines(self):
         for engine in ("pocket", "kokoro"):
-            with patch("agent_assistant.speech_synthesizer._load_engine"):
+            with patch("agent_assistant.speech.synthesizer._load_engine"):
                 speaker = SpeechSynthesizer(engine=engine)
             with (
                 self.subTest(engine=engine),
@@ -223,7 +223,7 @@ class SpeechTests(unittest.TestCase):
 
     def test_speech_skips_emoji_and_preserves_numbers_and_word_boundaries(self):
         with (
-            patch("agent_assistant.speech_synthesizer.Kokoro"),
+            patch("agent_assistant.speech.synthesizer.Kokoro"),
             patch("pathlib.Path.is_file", return_value=True),
         ):
             speaker = SpeechSynthesizer(engine="kokoro")
@@ -231,7 +231,7 @@ class SpeechTests(unittest.TestCase):
         speaker.model.create.assert_not_called()
         with (
             patch.object(speaker, "model") as model,
-            patch("agent_assistant.speech_synthesizer.sd.play"),
+            patch("agent_assistant.speech.synthesizer.sd.play"),
         ):
             model.create.return_value = np.zeros(100, dtype=np.float32), 24000
             speaker.speak("🇮🇹 Rome😊is beautiful❤️!\n\nIt's 21°C at 3:15. 👍🏽")
@@ -242,8 +242,8 @@ class SpeechTests(unittest.TestCase):
     def test_lewis_reuses_session_and_plays_at_native_rate(self):
         with (
             TemporaryDirectory() as folder,
-            patch("agent_assistant.speech_synthesizer.Kokoro") as model,
-            patch("agent_assistant.speech_synthesizer.sd.play") as play,
+            patch("agent_assistant.speech.synthesizer.Kokoro") as model,
+            patch("agent_assistant.speech.synthesizer.sd.play") as play,
         ):
             root = Path(folder)
             with self.assertRaises(FileNotFoundError):
@@ -274,7 +274,7 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer") as speaker,
             patch("agent_assistant.application.OllamaClient") as llm,
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
             session.return_value.prompt.side_effect = [

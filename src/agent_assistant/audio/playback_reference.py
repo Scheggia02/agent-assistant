@@ -3,8 +3,8 @@
 import numpy as np
 from scipy.signal import correlate
 
-from agent_assistant.audio import resample_speech
-from agent_assistant.audio_config import PCM16, SPEECH_HZ
+from agent_assistant.audio.config import PCM16, SPEECH_HZ
+from agent_assistant.audio.recorder import resample_speech
 
 ECHO_LOOKBACK_MS = 400
 CLOCK_MARGIN_MS = 40

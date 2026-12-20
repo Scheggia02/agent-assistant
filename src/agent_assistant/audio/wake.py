@@ -12,12 +12,12 @@ from time import monotonic
 import numpy as np
 import sounddevice as sd
 
-from .audio import AudioRecorder
-from .audio_config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
-from .config import PERSONAS
-from .personas.base import Persona
-from .playback_reference import PlaybackReference
-from .terminal import Terminal
+from agent_assistant.audio.config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
+from agent_assistant.audio.playback_reference import PlaybackReference
+from agent_assistant.audio.recorder import AudioRecorder
+from agent_assistant.config import PERSONAS
+from agent_assistant.interfaces.terminal import Terminal
+from agent_assistant.personas.base import Persona
 
 FRAME_MS = 80
 MAX_SILENCE_MS = 1440

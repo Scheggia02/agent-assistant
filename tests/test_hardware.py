@@ -8,7 +8,7 @@ from unittest.mock import patch
 import ctranslate2 as ct
 
 from agent_assistant import hardware
-from agent_assistant.main import main
+from agent_assistant.interfaces.cli import main
 
 
 class HardwareTests(unittest.TestCase):
@@ -25,8 +25,8 @@ class HardwareTests(unittest.TestCase):
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer"),
-            patch("agent_assistant.main.run_console"),
-            patch("agent_assistant.main.signal.SIGHUP", None, create=True),
+            patch("agent_assistant.interfaces.cli.run_console"),
+            patch("agent_assistant.interfaces.cli.signal.SIGHUP", None, create=True),
         ):
             hardware.prepare_runtime()
             main(preferences_path=None)

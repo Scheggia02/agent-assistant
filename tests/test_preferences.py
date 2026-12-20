@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from agent_assistant.application import Application
 from agent_assistant.config import DEFAULT_MODEL, PERSONAS, system_prompt
-from agent_assistant.main import run_console
+from agent_assistant.interfaces.cli import run_console
 from agent_assistant.preferences import Preferences
 
 
@@ -53,11 +53,11 @@ class PreferenceTests(unittest.TestCase):
         ):
             self.enterContext(patch(f"agent_assistant.application.{name}"))
         self.enterContext(patch("agent_assistant.application.whisper_backend", return_value="CPU"))
-        client = self.enterContext(patch("agent_assistant.ollama_client.Client")).return_value
+        client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client")).return_value
         client.show.return_value.capabilities = ["completion"]
         self.enterContext(
             patch(
-                "agent_assistant.ollama_client.OllamaClient.list_models",
+                "agent_assistant.llm.ollama_client.OllamaClient.list_models",
                 return_value=list(models),
             )
         )
@@ -93,7 +93,7 @@ class PreferenceTests(unittest.TestCase):
 
     def test_explicit_choices_survive_restart(self):
         app = self.start()
-        with patch("agent_assistant.main.Terminal.session") as session:
+        with patch("agent_assistant.interfaces.cli.Terminal.session") as session:
             session.return_value.prompt.side_effect = [
                 "/model test",
                 "/think on",

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from threading import Event
 
 from agent_assistant.config import REPLY_RESERVE_TOKENS, model_options
-from agent_assistant.ollama_client import LlmQueryData, OllamaClient
+from agent_assistant.llm.ollama_client import LlmQueryData, OllamaClient
 
 # Allow for role markers and the model's chat template on each message.
 MESSAGE_OVERHEAD = 16

@@ -8,12 +8,12 @@ from time import perf_counter
 
 import numpy as np
 
-from agent_assistant.audio_config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
+from agent_assistant.audio.config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
 from agent_assistant.hardware import prepare_runtime, whisper_backend
 
 
 def benchmark(device, audio):
-    from agent_assistant.speech_recognizer import SpeechRecognizer
+    from agent_assistant.speech.recognizer import SpeechRecognizer
 
     gpu = device == "cuda"  # CTranslate2's HIP build uses the CUDA API name.
     precision = "float16" if gpu else "int8"
@@ -43,14 +43,14 @@ def benchmark(device, audio):
 def main():
     if sys.platform == "win32":
         prepare_runtime()
-    from agent_assistant.speech_recognizer import TURBO_MODEL
+    from agent_assistant.speech.recognizer import TURBO_MODEL
 
     if len(sys.argv) > 1:
         benchmark(sys.argv[1], np.frombuffer(sys.stdin.buffer.read(), dtype=np.float32))
         return
 
-    from agent_assistant.audio import resample_speech
-    from agent_assistant.pocket import PocketEngine
+    from agent_assistant.audio.recorder import resample_speech
+    from agent_assistant.speech.pocket import PocketEngine
 
     question = "What is the capital of Italy?"
     samples, rate = PocketEngine(MODEL_ROOT / "pocket", "alba").render(question)

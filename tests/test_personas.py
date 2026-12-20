@@ -6,9 +6,9 @@ import numpy as np
 
 from agent_assistant.application import Application
 from agent_assistant.config import PERSONAS, SYSTEM_PROMPT, system_prompt
-from agent_assistant.conversation import Conversation
-from agent_assistant.main import run_console
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
+from agent_assistant.interfaces.cli import run_console
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 
 class PersonaTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class PersonaTests(unittest.TestCase):
 
     def commands(self, *commands):
         with (
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
             session.return_value.prompt.side_effect = [*commands, "/q"]
@@ -70,7 +70,7 @@ class PersonaTests(unittest.TestCase):
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_blends_cache_styles_and_restore_original(self, exists):
-        with patch("agent_assistant.speech_synthesizer.Kokoro"):
+        with patch("agent_assistant.speech.synthesizer.Kokoro"):
             speaker = SpeechSynthesizer(engine="kokoro")
         speaker.model = model = Mock()
         model.get_voice_style.side_effect = lambda name: np.ones(3, dtype=np.float32)
@@ -99,8 +99,8 @@ class PersonaTests(unittest.TestCase):
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_voice_changes_reuse_kokoro_and_echo_reference(self, exists):
-        self.enterContext(patch("agent_assistant.speech_synthesizer.PocketEngine"))
-        self.enterContext(patch("agent_assistant.speech_synthesizer.Kokoro"))
+        self.enterContext(patch("agent_assistant.speech.synthesizer.PocketEngine"))
+        self.enterContext(patch("agent_assistant.speech.synthesizer.Kokoro"))
         speaker = SpeechSynthesizer(engine="pocket")
         reference = speaker.playback
         speaker.select_voice(PERSONAS["tars"])

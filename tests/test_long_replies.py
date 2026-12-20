@@ -7,10 +7,10 @@ from unittest.mock import Mock, patch
 from ollama import ChatResponse
 
 from agent_assistant.config import OLLAMA_OPTIONS
-from agent_assistant.conversation import Conversation, UserQueryData
-from agent_assistant.ollama_client import LlmQueryData, OllamaClient
-from agent_assistant.pocket import split_text
-from agent_assistant.reply import Reply, SpeechStream
+from agent_assistant.llm.conversation import Conversation, UserQueryData
+from agent_assistant.llm.ollama_client import LlmQueryData, OllamaClient
+from agent_assistant.llm.reply import Reply, SpeechStream
+from agent_assistant.speech.pocket import split_text
 
 
 class LongReplyTests(unittest.TestCase):
@@ -44,7 +44,7 @@ class LongReplyTests(unittest.TestCase):
         )
         chunks = []
         with (
-            patch("agent_assistant.ollama_client.Client") as client,
+            patch("agent_assistant.llm.ollama_client.Client") as client,
             patch("sys.stderr", new_callable=StringIO) as errors,
         ):
             client.return_value.chat.return_value = iter([response])
@@ -60,7 +60,7 @@ class LongReplyTests(unittest.TestCase):
         data = "0123456789" * 25
         self.assertEqual("".join(split_text(data, lambda x: len(x) <= 50)), data)
 
-    @patch("agent_assistant.reply.ReplyPlayback")
+    @patch("agent_assistant.llm.reply.ReplyPlayback")
     def test_audio_parts_queue_before_next_render(self, playback):
         output = playback.return_value
         speaker = Mock(engine="pocket")

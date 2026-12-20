@@ -7,13 +7,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 from ollama import ChatResponse
 
-from agent_assistant.conversation import Conversation
-from agent_assistant.main import main
-from agent_assistant.ollama_client import OllamaClient
-from agent_assistant.playback_reference import PlaybackReference
-from agent_assistant.reply import Reply, SpeechStream
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
-from agent_assistant.wake import WakeListener
+from agent_assistant.audio.playback_reference import PlaybackReference
+from agent_assistant.audio.wake import WakeListener
+from agent_assistant.interfaces.cli import main
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.llm.ollama_client import OllamaClient
+from agent_assistant.llm.reply import Reply, SpeechStream
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 
 class InterruptionTests(unittest.TestCase):
@@ -51,11 +51,11 @@ class InterruptionTests(unittest.TestCase):
         self.assertIs(wake.detector.predict.call_args.args[0], pcm)
 
     def test_playback_reference_released_on_output_error(self):
-        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+        with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket")
         with (
             patch.object(speaker, "_pocket", return_value=(np.ones(22050), 22050)),
-            patch("agent_assistant.reply_playback.sd.OutputStream") as stream,
+            patch("agent_assistant.audio.playback.sd.OutputStream") as stream,
             self.assertRaisesRegex(OSError, "no output"),
         ):
             stream.return_value.start.side_effect = OSError("no output")
@@ -63,13 +63,13 @@ class InterruptionTests(unittest.TestCase):
         stream.return_value.close.assert_called_once()
         self.assertFalse(speaker.playback.active)
 
-    @patch("agent_assistant.speech_synthesizer.sd.OutputStream")
+    @patch("agent_assistant.speech.synthesizer.sd.OutputStream")
     def test_active_playback_aborts(self, output):
         stop = Event()
         started = Event()
         stream = output.return_value
         stream.start.side_effect = started.set
-        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+        with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket")
         speaker.render = Mock(return_value=(np.ones(512), 22050))
         with ThreadPoolExecutor(1) as pool:
@@ -84,9 +84,9 @@ class InterruptionTests(unittest.TestCase):
             result.result(2)
         stream.abort.assert_called_once()
 
-    @patch("agent_assistant.speech_synthesizer.sd.OutputStream")
+    @patch("agent_assistant.speech.synthesizer.sd.OutputStream")
     def test_cancel_during_render_never_starts_playback(self, output):
-        with patch("agent_assistant.speech_synthesizer.PocketEngine"):
+        with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket")
         stop = Event()
 
@@ -148,7 +148,7 @@ class InterruptionTests(unittest.TestCase):
                 closed.set()
 
         speaker.render.side_effect = render
-        with patch("agent_assistant.ollama_client.Client") as client:
+        with patch("agent_assistant.llm.ollama_client.Client") as client:
             client.return_value.chat.return_value = chunks()
             conversation = Conversation(OllamaClient("test"), "system")
             speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)), stop)
@@ -205,7 +205,7 @@ class InterruptionTests(unittest.TestCase):
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch.object(Reply, "run", reply),
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
         ):
             session.return_value.prompt.side_effect = commands
             with (

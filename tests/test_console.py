@@ -5,13 +5,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.audio import AudioRecorder, find_microphone
-from agent_assistant.conversation import Conversation
-from agent_assistant.main import run_console
+from agent_assistant.audio.recorder import AudioRecorder, find_microphone
+from agent_assistant.interfaces.cli import run_console
+from agent_assistant.llm.conversation import Conversation
 
 
 class ConsoleTests(unittest.TestCase):
-    @patch("agent_assistant.audio.sd.query_devices")
+    @patch("agent_assistant.audio.recorder.sd.query_devices")
     def test_mic_lists_only_inputs_with_active_marker(self, query):
         query.return_value = [
             {"index": 2, "name": "Speakers", "max_input_channels": 0},
@@ -57,7 +57,7 @@ class ConsoleTests(unittest.TestCase):
                 ("/mute", True),
                 ("/reset", True),
             ]:
-                with patch("agent_assistant.main.Terminal.session") as session:
+                with patch("agent_assistant.interfaces.cli.Terminal.session") as session:
                     session.return_value.prompt.side_effect = [command, "/q"]
                     run_console(app)
                 self.assertEqual(app.tts_enabled, expected, command)
@@ -94,8 +94,8 @@ class ConsoleTests(unittest.TestCase):
             yield "/q"
 
         with (
-            patch("agent_assistant.main.Terminal.session") as session,
-            patch("agent_assistant.reply_playback.sd.OutputStream") as stream,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
+            patch("agent_assistant.audio.playback.sd.OutputStream") as stream,
         ):
             session.return_value.prompt.side_effect = commands()
 
@@ -130,7 +130,10 @@ class ConsoleTests(unittest.TestCase):
             "/unknown text",
             "/exit",
         ]
-        with patch("agent_assistant.main.Terminal.session") as session, patch("builtins.print"):
+        with (
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
+            patch("builtins.print"),
+        ):
             session.return_value.prompt.side_effect = commands
             run_console(app)
         app.start_wake.assert_called_once_with()
@@ -145,7 +148,10 @@ class ConsoleTests(unittest.TestCase):
     def test_invalid_commands_do_not_change_state_or_reach_ollama(self):
         app = Mock(spec=Application)
         commands = ["/wake 7", "/voice 2", "/live 2", "/reset extra", "/quit later", "/q"]
-        with patch("agent_assistant.main.Terminal.session") as session, patch("builtins.print"):
+        with (
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
+            patch("builtins.print"),
+        ):
             session.return_value.prompt.side_effect = commands
             run_console(app)
         self.assertEqual(app.method_calls, [])

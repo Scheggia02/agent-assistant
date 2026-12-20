@@ -3,8 +3,8 @@ import os
 import numpy as np
 from faster_whisper import WhisperModel
 
-from .audio_config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
-from .terminal import Terminal
+from agent_assistant.audio.config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
+from agent_assistant.interfaces.terminal import Terminal
 
 TURBO_MODEL = "large-v3-turbo"
 TURBO_DIR = MODEL_ROOT / "whisper" / TURBO_MODEL

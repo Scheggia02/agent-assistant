@@ -4,16 +4,16 @@ from unittest.mock import patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
-from agent_assistant.voice_effects import apply_effect
+from agent_assistant.speech.effects import apply_effect
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 
 class PocketTests(unittest.TestCase):
     def test_change_filter_without_reloading_model(self):
         x = np.sin(np.arange(24000, dtype=np.float32) * 0.1)
         with (
-            patch("agent_assistant.speech_synthesizer.PocketEngine") as engine,
-            patch("agent_assistant.speech_synthesizer.sd.play") as play,
+            patch("agent_assistant.speech.synthesizer.PocketEngine") as engine,
+            patch("agent_assistant.speech.synthesizer.sd.play") as play,
         ):
             speaker = SpeechSynthesizer(engine="pocket", voice="alba", effect="A")
             engine.return_value.render.return_value = (x, 24000)

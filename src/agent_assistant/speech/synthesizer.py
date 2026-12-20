@@ -7,14 +7,14 @@ import numpy as np
 import sounddevice as sd
 from kokoro_onnx import Kokoro
 
-from agent_assistant.audio_config import MODEL_ROOT
+from agent_assistant.audio.config import MODEL_ROOT
+from agent_assistant.audio.playback import ReplyPlayback
+from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.config import TTS_ENGINE, TTS_SPEED, TTS_VOICE, Persona
 from agent_assistant.personas.jarvis import TTS_EFFECT
-from agent_assistant.playback_reference import PlaybackReference
-from agent_assistant.pocket import PocketEngine
-from agent_assistant.reply_playback import ReplyPlayback
-from agent_assistant.speech_text import speech_text
-from agent_assistant.voice_effects import EFFECTS, apply_effect
+from agent_assistant.speech.effects import EFFECTS, apply_effect
+from agent_assistant.speech.pocket import PocketEngine
+from agent_assistant.speech.text import speech_text
 
 MIN_SPEED = 0.5
 MAX_SPEED = 2.0

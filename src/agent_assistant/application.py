@@ -10,8 +10,9 @@ import sounddevice as sd
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
-from agent_assistant.audio import DefaultAudioRecorder, find_microphone, input_devices
-from agent_assistant.audio_config import WHISPER_THREADS
+from agent_assistant.audio.config import WHISPER_THREADS
+from agent_assistant.audio.recorder import DefaultAudioRecorder, find_microphone, input_devices
+from agent_assistant.audio.wake import WakeListener
 from agent_assistant.config import (
     DEFAULT_MODEL,
     DEFAULT_PERSONA,
@@ -20,17 +21,16 @@ from agent_assistant.config import (
     PERSONAS,
     system_prompt,
 )
-from agent_assistant.conversation import Conversation
 from agent_assistant.hardware import whisper_backend
-from agent_assistant.ollama_client import OllamaClient
+from agent_assistant.interfaces.push_to_talk import voice_window
+from agent_assistant.interfaces.terminal import Terminal
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.llm.ollama_client import OllamaClient
+from agent_assistant.llm.reply import Reply, SpeechStream
 from agent_assistant.personas.base import Persona
 from agent_assistant.preferences import Preferences
-from agent_assistant.push_to_talk import voice_window
-from agent_assistant.reply import Reply, SpeechStream
-from agent_assistant.speech_recognizer import TURBO_MODEL, SpeechRecognizer
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
-from agent_assistant.terminal import Terminal
-from agent_assistant.wake import WakeListener
+from agent_assistant.speech.recognizer import TURBO_MODEL, SpeechRecognizer
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
 
 class Application:

@@ -4,7 +4,7 @@ import numpy as np
 import sounddevice as sd
 from scipy.signal import resample_poly
 
-from agent_assistant.audio_config import INPUT_HZ, SPEECH_HZ
+from agent_assistant.audio.config import INPUT_HZ, SPEECH_HZ
 
 
 def resample_speech(audio: np.ndarray, sample_rate: int) -> np.ndarray:

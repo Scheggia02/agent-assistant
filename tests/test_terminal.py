@@ -8,9 +8,9 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from agent_assistant.conversation import Conversation
-from agent_assistant.reply import Reply
-from agent_assistant.terminal import Terminal
+from agent_assistant.interfaces.terminal import Terminal
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.llm.reply import Reply
 
 
 class PromptTests(unittest.TestCase):

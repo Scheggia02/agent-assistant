@@ -10,9 +10,9 @@ from ollama import RequestError, ResponseError
 
 from agent_assistant.application import Application
 from agent_assistant.config import OLLAMA_HOST, PERSONAS
-from agent_assistant.input_resolver import InputType, resolve_input
+from agent_assistant.interfaces.input_resolver import InputType, resolve_input
+from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.preferences import PREFERENCES_PATH
-from agent_assistant.terminal import Terminal
 
 
 def _terminate(signum, _):

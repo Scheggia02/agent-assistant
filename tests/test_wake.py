@@ -4,10 +4,10 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.audio import AudioRecorder
+from agent_assistant.audio.recorder import AudioRecorder
+from agent_assistant.audio.wake import FRAME_MS, MAX_SILENCE_MS, WakeListener
 from agent_assistant.config import PERSONAS
-from agent_assistant.main import main
-from agent_assistant.wake import FRAME_MS, MAX_SILENCE_MS, WakeListener
+from agent_assistant.interfaces.cli import main
 
 
 class WakeTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class WakeTests(unittest.TestCase):
 
     @patch("onnxruntime.InferenceSession")
     def test_silero_keeps_state_between_frames_and_resets_per_turn(self, session):
-        from agent_assistant.wake import VAD_FRAME_SAMPLES, SpeechDetector
+        from agent_assistant.audio.wake import VAD_FRAME_SAMPLES, SpeechDetector
 
         detector = SpeechDetector()
         state = np.ones_like(detector.h)
@@ -54,7 +54,7 @@ class WakeTests(unittest.TestCase):
             start.assert_not_called()
         self.assertEqual(self.wake.profile.wake_phrase, "Hey TARS")
 
-    @patch("agent_assistant.wake.sd.InputStream")
+    @patch("agent_assistant.audio.wake.sd.InputStream")
     def test_native_callback_buffers_are_copied_and_reframed(self, stream):
         wake = WakeListener(AudioRecorder(8), self.send)
         samples = np.linspace(-1, 1, 7680, dtype=np.float32)
@@ -72,7 +72,7 @@ class WakeTests(unittest.TestCase):
             np.testing.assert_array_equal(np.concatenate([first, second]), samples)
             stream.return_value.read.assert_not_called()
 
-    @patch("agent_assistant.wake.sd.InputStream")
+    @patch("agent_assistant.audio.wake.sd.InputStream")
     def test_mute_without_microphone_data(self, stream):
         from threading import Event
 
@@ -99,8 +99,8 @@ class WakeTests(unittest.TestCase):
                 self.assertTrue(self.wake._wait())
         self.assertEqual(playback.suppress.call_count, 2)
 
-    @patch("agent_assistant.wake.SpeechDetector")
-    @patch("agent_assistant.wake.NameDetector")
+    @patch("agent_assistant.audio.wake.SpeechDetector")
+    @patch("agent_assistant.audio.wake.NameDetector")
     def test_all_profiles_use_named_wake(self, detector, vad):
         self.wake.vad = None
         for profile in PERSONAS.values():
@@ -117,7 +117,7 @@ class WakeTests(unittest.TestCase):
         self.assertEqual(sum(" peak " in str(c) for c in output.call_args_list), 1)
         self.assertIn("Very quiet input", str(output.call_args_list))
 
-    @patch("agent_assistant.wake.monotonic", side_effect=[0, 3.1])
+    @patch("agent_assistant.audio.wake.monotonic", side_effect=[0, 3.1])
     def test_missing_callbacks_do_not_claim_mic_ready(self, clock):
         from queue import Empty
 
@@ -159,7 +159,7 @@ class WakeTests(unittest.TestCase):
             yield from [self.frame] * len(scores)
             yield from [self.frame] * 60  # Still speaking, no VAD or new submission.
             pending.set_result(None)
-            from agent_assistant.wake import LIVE_ECHO_TAIL_MS
+            from agent_assistant.audio.wake import LIVE_ECHO_TAIL_MS
 
             yield from [self.frame] * (LIVE_ECHO_TAIL_MS // FRAME_MS)
             yield from [self.frame] * len(scores)
@@ -266,7 +266,7 @@ class WakeTests(unittest.TestCase):
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch("agent_assistant.application.voice_window") as window,
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
         ):
             session.return_value.prompt.side_effect = ["/wake", "/v", "/mute", "/voice", "/q"]
             listener = factory.return_value

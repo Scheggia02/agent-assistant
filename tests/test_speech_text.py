@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from agent_assistant.speech_synthesizer import SpeechSynthesizer
-from agent_assistant.speech_text import speech_text
+from agent_assistant.speech.synthesizer import SpeechSynthesizer
+from agent_assistant.speech.text import speech_text
 
 
 class SpeechTextTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class SpeechTextTests(unittest.TestCase):
                 self.assertEqual(speech_text(written), spoken)
 
     def test_all_engines_get_the_same_spoken_math(self):
-        with patch("agent_assistant.speech_synthesizer._load_engine"):
+        with patch("agent_assistant.speech.synthesizer._load_engine"):
             for name in ("pocket", "kokoro"):
                 speaker = SpeechSynthesizer(engine=name)
                 with patch.object(speaker, "_" + name) as render:

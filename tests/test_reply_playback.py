@@ -7,13 +7,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 import sounddevice as sd
 
-from agent_assistant.playback_reference import PlaybackReference
-from agent_assistant.reply import Reply, SpeechStream
-from agent_assistant.reply_playback import ReplyPlayback
+from agent_assistant.audio.playback import ReplyPlayback
+from agent_assistant.audio.playback_reference import PlaybackReference
+from agent_assistant.llm.reply import Reply, SpeechStream
 
 
 class ReplyPlaybackTests(unittest.TestCase):
-    @patch("agent_assistant.reply_playback.sd.OutputStream")
+    @patch("agent_assistant.audio.playback.sd.OutputStream")
     def test_render_ahead_and_join_sentences_within_one_callback(self, stream):
         stop, second_ready = Event(), Event()
         speaker = Mock(playback=PlaybackReference())
@@ -58,7 +58,7 @@ class ReplyPlaybackTests(unittest.TestCase):
         stream.return_value.close.assert_called_once()
         self.assertFalse(speaker.playback.active)
 
-    @patch("agent_assistant.reply_playback.sd.OutputStream")
+    @patch("agent_assistant.audio.playback.sd.OutputStream")
     def test_temporary_starvation_then_interrupt_with_queued_audio(self, stream):
         stop = Event()
         output = ReplyPlayback(PlaybackReference(), stop)

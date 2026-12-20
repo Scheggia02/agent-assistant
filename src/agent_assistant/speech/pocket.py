@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from agent_assistant.audio_config import POCKET_THREADS
+from agent_assistant.audio.config import POCKET_THREADS
 
 
 def split_text(text: str, fits: Callable[[str], bool]) -> Iterator[str]:

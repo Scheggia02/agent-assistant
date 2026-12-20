@@ -6,8 +6,8 @@ from threading import Event
 import numpy as np
 import sounddevice as sd
 
-from agent_assistant.audio import resample_speech
-from agent_assistant.playback_reference import PlaybackReference
+from agent_assistant.audio.playback_reference import PlaybackReference
+from agent_assistant.audio.recorder import resample_speech
 
 LOOKAHEAD_SENTENCES = 1
 PLAYBACK_POLL_SECONDS = 0.01

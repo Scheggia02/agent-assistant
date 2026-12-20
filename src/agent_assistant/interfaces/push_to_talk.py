@@ -6,7 +6,7 @@ from concurrent.futures import Future
 import numpy as np
 import sounddevice as sd
 
-from agent_assistant.audio import AudioRecorder
+from agent_assistant.audio.recorder import AudioRecorder
 
 REPLY_POLL_MS = 50
 

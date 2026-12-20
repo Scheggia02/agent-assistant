@@ -6,7 +6,7 @@ import numpy as np
 from scipy.io.wavfile import write
 from setup_pocket import ROOT, VOICES
 
-from agent_assistant.pocket import PocketEngine, voice_file
+from agent_assistant.speech.pocket import PocketEngine, voice_file
 
 LINE = "Good evening. Everything's ready. Shall we begin?"
 OUTPUT = ROOT.parents[1] / "generated_audio" / "pocket"

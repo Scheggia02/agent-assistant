@@ -10,15 +10,15 @@ from ollama import ChatResponse, ListResponse, ResponseError
 
 from agent_assistant import config
 from agent_assistant.application import Application
-from agent_assistant.conversation import Conversation, UserQueryData
-from agent_assistant.main import main, run_console
-from agent_assistant.ollama_client import LlmQueryData, OllamaClient
+from agent_assistant.interfaces.cli import main, run_console
+from agent_assistant.llm.conversation import Conversation, UserQueryData
+from agent_assistant.llm.ollama_client import LlmQueryData, OllamaClient
 
 
 class OllamaFlowTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("agent_assistant.application.DefaultAudioRecorder"))
-        self.client = self.enterContext(patch("agent_assistant.ollama_client.Client"))
+        self.client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client"))
         self.llm = OllamaClient("test-model")
         self.chat = self.llm.client.chat
         self.conversation = Conversation(self.llm, "Be concise.")
@@ -48,7 +48,7 @@ class OllamaFlowTests(unittest.TestCase):
         self.addCleanup(app.stop)
         app.conversation = self.conversation
         with (
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
             session.return_value.prompt.side_effect = [*commands, "/q"]
@@ -248,7 +248,7 @@ class OllamaFlowTests(unittest.TestCase):
                 patch("agent_assistant.application.SpeechRecognizer"),
                 patch("agent_assistant.application.SpeechSynthesizer"),
                 patch("agent_assistant.application.OllamaClient") as factory,
-                patch("agent_assistant.main.Terminal.session") as session,
+                patch("agent_assistant.interfaces.cli.Terminal.session") as session,
                 patch("sys.stdout", new_callable=StringIO),
             ):
                 session.return_value.prompt.side_effect = [event]
@@ -292,7 +292,7 @@ class OllamaFlowTests(unittest.TestCase):
         with (
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
-            patch("agent_assistant.main.Terminal.session") as session,
+            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch.object(OllamaClient, "chat", side_effect=[ConnectionError("Offline"), "OK"]),
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
