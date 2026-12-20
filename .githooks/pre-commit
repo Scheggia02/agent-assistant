@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+# Check the index so partially staged files keep their unstaged edits.
+root=$(pwd)
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --prefix="$snapshot/"
+(
+    cd "$snapshot"
+    uv run --locked --project "$root" ruff check
+    uv run --locked --project "$root" ruff format --check || {
+        echo "Run 'uv run ruff format', review the changes and stage them again." >&2
+        exit 1
+    }
+)

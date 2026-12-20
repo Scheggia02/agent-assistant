@@ -67,7 +67,22 @@ replies. This measures text generation only. [Results](docs/MODELS.md) ·
 
 ## Development checks
 
-Use Python 3.11 and run these commands from the repository root.
+To enable local checks, run this once per clone from the repository root.
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+Before a commit, Ruff checks the staged files for lint and formatting errors.
+Before a branch push, Pyright and the offline tests check the outgoing commit.
+A failed check stops the operation and leaves your edits intact.
+
+GitHub [CI](https://github.com/Scheggia02/agent-assistant/actions/workflows/ci.yml)
+runs on pushes to `main` and on pull requests. If a run fails, open the failed
+step. The summary also shows the last 120 lines of a failed test run. Push a
+fix to rerun CI, or retry the job if the failure was temporary.
+
+To run the checks manually, use Python 3.11 from the repository root.
 
 ```sh
 uv run --locked ruff check

@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+# Test the outgoing commit even when the working tree has newer edits.
+root=$(pwd)
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+export HF_HUB_OFFLINE=1
+
+while read -r local_ref commit remote_ref remote_commit; do
+    case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+    [ "$local_ref" != "(delete)" ] || continue
+    echo "Checking $remote_ref at $commit"
+    git archive -o "$snapshot/tree.tar" "$commit"
+    mkdir "$snapshot/tree"
+    tar -xf "$snapshot/tree.tar" -C "$snapshot/tree"
+    (
+        cd "$snapshot/tree"
+        export PYTHONPATH=src
+        uv run --locked --project "$root" pyright --venvpath "$root"
+        uv run --locked --project "$root" python -m unittest discover -s tests -b
+    ) </dev/null
+    rm -rf "$snapshot/tree"
+done
