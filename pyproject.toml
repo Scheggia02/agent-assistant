@@ -1,7 +1,7 @@
 [project]
 name = "agent-assistant"
 version = "0.1.0"
-description = "Local AI robot assistant"
+description = "A local voice and text assistant with switchable Ollama models and custom personas."
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "ollama",
@@ -39,3 +39,23 @@ torch = { index = "pytorch-cpu" }
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "EXE"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
