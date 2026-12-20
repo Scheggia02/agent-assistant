@@ -1,0 +1,119 @@
+import json
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from agent_assistant.application import Application
+from agent_assistant.config import DEFAULT_MODEL, PERSONAS, system_prompt
+from agent_assistant.main import run_console
+from agent_assistant.preferences import Preferences
+
+
+class PreferenceTests(unittest.TestCase):
+    def setUp(self):
+        self.path = (
+            Path(self.enterContext(TemporaryDirectory())) / "data/preferences.json"
+        )
+        self.enterContext(patch("builtins.print"))
+        self.enterContext(patch.dict(os.environ, OLLAMA_MODEL=""))
+
+    def test_bad_values_do_not_hide_valid_settings(self):
+        self.assertEqual(Preferences.load(self.path), Preferences())
+        self.path.parent.mkdir()
+        for content in ("{", "[]"):
+            self.path.write_text(content)
+            self.assertEqual(Preferences.load(self.path), Preferences())
+        self.path.write_text(
+            '{"model": [], "thinking": "off", "persona": "unknown", '
+            '"microphone": true, "wake_microphone": 0, "tts_enabled": false}'
+        )
+        self.assertEqual(
+            Preferences.load(self.path),
+            Preferences(microphone=0, tts_enabled=False),
+        )
+
+    def test_failed_replace_keeps_old_file_and_session(self):
+        Preferences(thinking=True).save(self.path)
+        app = Application(self.path)
+        self.addCleanup(app.stop)
+        with patch.object(Path, "replace", side_effect=PermissionError):
+            app.remember(thinking=False)
+        self.assertFalse(app.preferences.thinking)
+        self.assertTrue(Preferences.load(self.path).thinking)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def start(self):
+        for name in (
+            "DefaultAudioRecorder",
+            "SpeechRecognizer",
+            "SpeechSynthesizer",
+            "WakeListener",
+            "voice_window",
+            "sd.check_input_settings",
+        ):
+            self.enterContext(patch(f"agent_assistant.application.{name}"))
+        self.enterContext(
+            patch("agent_assistant.application.whisper_backend", return_value="CPU")
+        )
+        self.enterContext(patch("agent_assistant.ollama_client.Client"))
+        self.enterContext(
+            patch(
+                "agent_assistant.ollama_client.OllamaClient.list_models",
+                return_value=["test:latest"],
+            )
+        )
+        self.enterContext(patch("agent_assistant.application.input_devices", return_value={7: "USB microphone"}))
+        app = Application(self.path)
+        self.addCleanup(app.stop)
+        app.start()
+        app.wake_listener.active = False
+        return app
+
+    def test_explicit_choices_survive_restart(self):
+        app = self.start()
+        with patch("agent_assistant.main.Terminal.session") as session:
+            session.return_value.prompt.side_effect = [
+                "/model test",
+                "/think on",
+                "/persona iris",
+                "/tts off",
+                "/mic 7",
+                "/wake",
+                "/v",
+                "/model missing",
+                "/reset",
+                "/q",
+            ]
+            run_console(app)
+        self.assertTrue(app.tts_enabled)
+        app.stop()
+        restored = self.start()
+        self.assertEqual(restored.conversation.llm.model, "test:latest")
+        self.assertTrue(restored.conversation.llm.thinking_enabled)
+        self.assertFalse(restored.tts_enabled)
+        self.assertEqual(
+            restored.conversation.system_prompts[0]["content"], system_prompt("iris")
+        )
+        restored.speech_synthesizer.select_voice.assert_called_once_with(
+            PERSONAS["iris"]
+        )
+        restored.wake_listener.set_persona.assert_called_once_with(PERSONAS["iris"])
+        restored.wake_listener.start.assert_not_called()
+        self.assertEqual(restored.audio_recorder.device, 7)
+        self.assertEqual(restored.preferences.microphone_name, "USB microphone")
+
+    def test_override_and_missing_model_do_not_replace_saved_choice(self):
+        Preferences(model="missing").save(self.path)
+        with patch.dict(os.environ, OLLAMA_MODEL="temporary"):
+            app = self.start()
+            self.assertEqual(app.conversation.llm.model, "temporary")
+            app.remember(tts_enabled=True)
+            app.stop()
+        restored = self.start()
+        self.assertEqual(restored.conversation.llm.model, DEFAULT_MODEL)
+        self.assertTrue(restored.tts_enabled)
+        self.assertEqual(
+            json.loads(self.path.read_text()), {"model": "missing", "tts_enabled": True}
+        )
