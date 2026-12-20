@@ -21,6 +21,7 @@ class HardwareTests(unittest.TestCase):
             patch.object(ct, "get_cuda_device_count", return_value=1),
             patch.object(ct, "get_supported_compute_types", return_value={"float16"}),
             patch("ctypes.WinDLL", create=True) as load,
+            patch("agent_assistant.application.OllamaClient"),
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer"),
@@ -28,7 +29,7 @@ class HardwareTests(unittest.TestCase):
             patch("agent_assistant.main.signal.SIGHUP", None, create=True),
         ):
             hardware.prepare_runtime()
-            main()
+            main(preferences_path=None)
         launch.assert_not_called()
         setup.assert_called_once()
         load.assert_called_once_with("cublas64_12.dll")
@@ -86,7 +87,5 @@ class HardwareTests(unittest.TestCase):
             folder.mkdir(parents=True)
             hardware._windows_cuda_paths()
             register.assert_called_once_with(str(folder))
-            self.assertEqual(
-                os.environ["PATH"].split(os.pathsep), [str(folder), "original"]
-            )
+            self.assertEqual(os.environ["PATH"].split(os.pathsep), [str(folder), "original"])
             self.assertIn(register.return_value, hardware._DLL_HANDLES)

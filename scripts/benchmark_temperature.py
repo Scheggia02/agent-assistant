@@ -95,7 +95,7 @@ class Temperatures:
 
     def summary(self):
         result = {"samples": len(self.samples)}
-        for name, values in zip(("cpu", "gpu"), zip(*self.samples), strict=False):
+        for name, values in zip(("cpu", "gpu"), zip(*self.samples, strict=True), strict=False):
             result[name] = {
                 "start": values[0],
                 "avg": round(mean(values), 2),
@@ -106,7 +106,7 @@ class Temperatures:
 
 LIGHT_REST_SECONDS = 5
 LIGHT_PAUSE_CPU = 72
-LIGHT_STOP_CPU = 90
+LIGHT_STOP_CPU = 85
 
 
 class StudyMonitor:
@@ -145,9 +145,7 @@ class StudyMonitor:
     @contextmanager
     def track(self, path):
         if self.cpu is None:
-            print(
-                "No Ryzen Tctl sensor. Only the fixed rest between questions is active."
-            )
+            print("No Ryzen Tctl sensor. Only the fixed rest between questions is active.")
             yield
             return
         with path.open("a", encoding="utf-8", buffering=1) as log:

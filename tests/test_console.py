@@ -5,11 +5,39 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
+from agent_assistant.audio import AudioRecorder, find_microphone
 from agent_assistant.conversation import Conversation
 from agent_assistant.main import run_console
 
 
 class ConsoleTests(unittest.TestCase):
+    @patch("agent_assistant.audio.sd.query_devices")
+    def test_mic_lists_only_inputs_with_active_marker(self, query):
+        query.return_value = [
+            {"index": 2, "name": "Speakers", "max_input_channels": 0},
+            {"index": 7, "name": "USB Mic", "max_input_channels": 1},
+            {"index": 9, "name": "Headset", "max_input_channels": 2},
+        ]
+        app = Application()
+        self.addCleanup(app.stop)
+        app.audio_recorder = AudioRecorder(7)
+        with patch("builtins.print") as output:
+            app.microphone("")
+        self.assertEqual(output.call_count, 2)
+        output.assert_any_call("* 7  USB Mic")
+        output.assert_any_call("  9  Headset")
+
+    def test_mic_names_are_unambiguous_and_survive_id_changes(self):
+        devices = {0: "USB", 7: "Headset", 8: "USB Microphone"}
+        self.assertEqual(find_microphone(devices, "USB"), 0)
+        self.assertEqual(find_microphone(devices, "micro"), 8)
+        self.assertEqual(find_microphone(devices, "USB Microphone", saved_id=7), 8)
+        for query in ("u", "6", "missing"):
+            with self.assertRaises(ValueError):
+                find_microphone(devices, query)
+        with self.assertRaises(ValueError):
+            find_microphone(devices, "Head", saved_id=7)
+
     def test_tts_setting_and_voice_defaults(self):
         app = Application()
         self.addCleanup(app.stop)
@@ -19,9 +47,15 @@ class ConsoleTests(unittest.TestCase):
         self.assertFalse(app.tts_enabled)
         with patch("agent_assistant.application.voice_window"), patch("builtins.print") as output:
             for command, expected in [
-                ("/tts ON", True), ("/tts", True), ("/tts invalid", True),
-                ("/tts off", False), ("/v", True), ("/tts off", False),
-                ("/wake", True), ("/mute", True), ("/reset", True),
+                ("/tts ON", True),
+                ("/tts", True),
+                ("/tts invalid", True),
+                ("/tts off", False),
+                ("/v", True),
+                ("/tts off", False),
+                ("/wake", True),
+                ("/mute", True),
+                ("/reset", True),
             ]:
                 with patch("agent_assistant.main.Terminal.session") as session:
                     session.return_value.prompt.side_effect = [command, "/q"]
@@ -81,18 +115,28 @@ class ConsoleTests(unittest.TestCase):
                 app.stop()
         self.assertEqual(stream.return_value.abort.call_count, 3)
         self.assertEqual(
-            [message["content"] for message in app.conversation.user_promps],
+            [message["content"] for message in app.conversation.history],
             ["one", "First.", "two", "Second.", "three", "Third."],
         )
 
     def test_commands_and_prompt_preserve_arguments(self):
         app = Mock(spec=Application)
-        commands = [" /WAKE 0 ", "/V 7", "Keep  this Case", "/unknown text", "/exit"]
+        commands = [
+            " /WAKE ",
+            "/V",
+            "/live",
+            "/mic USB Mic",
+            "Keep  this Case",
+            "/unknown text",
+            "/exit",
+        ]
         with patch("agent_assistant.main.Terminal.session") as session, patch("builtins.print"):
             session.return_value.prompt.side_effect = commands
             run_console(app)
-        app.start_wake.assert_called_once_with(0)
-        app.push_to_talk.assert_called_once_with(7)
+        app.start_wake.assert_called_once_with()
+        app.start_live.assert_called_once_with()
+        app.microphone.assert_called_once_with("USB Mic")
+        app.push_to_talk.assert_called_once_with()
         self.assertEqual(
             [call.args[0] for call in app.prompt.call_args_list],
             ["Keep  this Case", "/unknown text"],
@@ -100,7 +144,7 @@ class ConsoleTests(unittest.TestCase):
 
     def test_invalid_commands_do_not_change_state_or_reach_ollama(self):
         app = Mock(spec=Application)
-        commands = ["/wake -1", "/voice 2 3", "/reset extra", "/quit later", "/q"]
+        commands = ["/wake 7", "/voice 2", "/live 2", "/reset extra", "/quit later", "/q"]
         with patch("agent_assistant.main.Terminal.session") as session, patch("builtins.print"):
             session.return_value.prompt.side_effect = commands
             run_console(app)

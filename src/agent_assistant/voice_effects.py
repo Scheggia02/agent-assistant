@@ -13,7 +13,7 @@ from pedalboard import (
     LowpassFilter,
     LowShelfFilter,
     PeakFilter,
-    Pedalboard,
+    Pedalboard,  # pyright: ignore[reportPrivateImportUsage] - public re-export
     PitchShift,
     Reverb,
 )
@@ -90,14 +90,12 @@ def _bands(rate):
     carrier = np.zeros(rate)
     for frequency in CARRIERS_HZ:
         for harmonic in range(1, HARMONICS + 1):
-            carrier += (
-                np.sin(2 * np.pi * frequency * harmonic * t) / harmonic**HARMONIC_DECAY
-            )
+            carrier += np.sin(2 * np.pi * frequency * harmonic * t) / harmonic**HARMONIC_DECAY
     edges = np.geomspace(*BAND_RANGE_HZ, BAND_COUNT + 1)
     bands = []
     for lo, hi in pairwise(edges):
         band = butter(FILTER_ORDER, (lo, hi), btype="bandpass", fs=rate, output="sos")
-        cycle = sosfilt(band, np.tile(carrier, 2))[rate:]
+        cycle = np.asarray(sosfilt(band, np.tile(carrier, 2)))[rate:]
         bands.append((band, cycle / cycle.std()))
     return bands
 
@@ -111,10 +109,10 @@ def _android(x, rate):
     consonants = sosfilt(
         butter(FILTER_ORDER, CONSONANT_HZ, btype="highpass", fs=rate, output="sos"), x
     )
-    return ANDROID_DRY * x + ANDROID_ROBOT * robot + ANDROID_CONSONANTS * consonants
+    return ANDROID_DRY * x + ANDROID_ROBOT * robot + ANDROID_CONSONANTS * np.asarray(consonants)
 
 
-def apply_effect(x, rate, key):
+def apply_effect(x: np.ndarray, rate: int, key: str) -> np.ndarray:
     if key == "A" or not x.size:
         return x
     if key not in PRESETS:

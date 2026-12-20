@@ -78,9 +78,7 @@ def server(flash, cache, service_user, temperatures):
                     sleep(0.2)
                     continue
                 if not any(m.model == MODEL for m in models):
-                    raise RuntimeError(
-                        f"{MODEL} missing from this account's model store."
-                    )
+                    raise RuntimeError(f"{MODEL} missing from this account's model store.")
                 temperatures.cool()
                 with temperatures.guard(process):
                     yield client, log
@@ -134,15 +132,16 @@ def run(label, flash, cache, layers, service_user, temperatures, threads):
         ]
         loaded = client.ps().models[0]
         # Read without moving the writer's file offset.
-        lines = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(
-            errors="replace"
-        )
+        lines = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
         actual = inspect_run(lines, flash, cache, layers)
         evidence = [
             s[:450]
             for s in lines.splitlines()
             if re.search(
-                r"offloaded \d+/|flash_attn\s*=|flash attention|K \(\w+\):|KV buffer size|kv cache type",
+                (
+                    r"offloaded \d+/|flash_attn\s*=|flash attention|"
+                    r"K \(\w+\):|KV buffer size|kv cache type"
+                ),
                 s,
                 re.IGNORECASE,
             )
@@ -160,23 +159,16 @@ def run(label, flash, cache, layers, service_user, temperatures, threads):
             "results": rows,
             "model_mib": round(loaded.size / 2**20),
             "gpu_mib": round(loaded.size_vram / 2**20),
-            **{
-                key: median(r[key] for r in rows)
-                for key in ("first", "sentence", "tokens_s")
-            },
+            **{key: median(r[key] for r in rows) for key in ("first", "sentence", "tokens_s")},
         }
 
 
 def main():
     service_user = "--service-user" in sys.argv
     try:
-        with Client(
-            host="http://127.0.0.1:11434", timeout=3, trust_env=False
-        ) as normal:
+        with Client(host="http://127.0.0.1:11434", timeout=3, trust_env=False) as normal:
             if normal.ps().models:
-                print(
-                    "Close the assistant and wait for ollama ps to be empty before testing."
-                )
+                print("Close the assistant and wait for ollama ps to be empty before testing.")
                 return 1
     except (ConnectionError, httpx.ConnectError):
         pass
@@ -186,9 +178,7 @@ def main():
             flush=True,
         )
     results = []
-    runs, report = (
-        (HYBRID_RUNS, HYBRID_REPORT) if "--hybrid" in sys.argv else (RUNS, REPORT)
-    )
+    runs, report = (HYBRID_RUNS, HYBRID_REPORT) if "--hybrid" in sys.argv else (RUNS, REPORT)
     trials = [(*item, OPTIONS["num_thread"]) for item in runs]
     if "--thermal" in sys.argv:
         report = Path("cache/thermal-benchmark.json")
@@ -219,7 +209,10 @@ def main():
         for device in ("cpu", "gpu"):
             if device in readings:
                 print(
-                    f"{device.upper()} avg {readings[device]['avg']:.1f}°C, peak {readings[device]['peak']:.1f}°C",
+                    (
+                        f"{device.upper()} avg {readings[device]['avg']:.1f}°C, "
+                        f"peak {readings[device]['peak']:.1f}°C"
+                    ),
                     flush=True,
                 )
         results.append(row)

@@ -20,7 +20,7 @@ class Preferences:
     microphone_name: str | None = None
 
     @classmethod
-    def load(cls, path: Path):
+    def load(cls, path: Path) -> "Preferences":
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -52,7 +52,7 @@ class Preferences:
             prefs.microphone_name = name
         return prefs
 
-    def save(self, path: Path):
+    def save(self, path: Path) -> None:
         data = {k: v for k, v in asdict(self).items() if v is not None}
         path.parent.mkdir(parents=True, exist_ok=True)
         # Keep the temporary file on the same filesystem for atomic replacement.

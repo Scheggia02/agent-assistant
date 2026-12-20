@@ -47,9 +47,7 @@ _BINARY = re.compile(
     rf"(?P<left>(?<!\w){_ATOM}|[)²³])\s*(?P<op>{_OP})\s*"
     rf"(?P<sign>[-−]?)\s*(?={_ATOM}(?![^\W²³])|\()"
 )
-_PROTECTED = re.compile(
-    r"(https?://\S+|\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})\b)"
-)
+_PROTECTED = re.compile(r"(https?://\S+|\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4})\b)")
 
 
 def _math(text):
@@ -70,9 +68,7 @@ def _math(text):
 
 def speech_text(text: str) -> str:
     text = emoji.replace_emoji(text, replace=" ")
-    text = re.sub(
-        r"(?<!\w)(?<!\*)(\*{1,3})(?![\s*])(.+?)(?<!\s)\1(?![\w*])", r"\2", text
-    )
+    text = re.sub(r"(?<!\w)(?<!\*)(\*{1,3})(?![\s*])(.+?)(?<!\s)\1(?![\w*])", r"\2", text)
     text = re.sub(r"(?m)^[ \t]*\*\s+", "", text)
     parts = _PROTECTED.split(text)
     parts[::2] = map(_math, parts[::2])

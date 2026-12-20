@@ -3,9 +3,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from httpx import ReadTimeout
-from ollama import Client
+from ollama import ChatResponse, Client
 
 from agent_assistant.config import (
+    DEFAULT_THINKING,
     OLLAMA_KEEP_ALIVE,
     OLLAMA_TIMEOUT_SECONDS,
     model_options,
@@ -19,11 +20,11 @@ class LlmQueryData:
 
 
 class OllamaClient:
-    def __init__(self, model: str, host: str = "http://127.0.0.1:11434"):
+    def __init__(self, model: str, host: str = "http://127.0.0.1:11434") -> None:
         self.model = model
         self.host = host
         self._used = False
-        self.thinking_enabled = False
+        self.thinking_enabled = DEFAULT_THINKING
         self.client = Client(host=host, timeout=OLLAMA_TIMEOUT_SECONDS)
 
     def set_thinking_enabled(self, is_enabled: bool) -> None:
@@ -31,6 +32,13 @@ class OllamaClient:
 
     def list_models(self) -> list[str]:
         return sorted(item.model for item in self.client.list().models if item.model)
+
+    def is_local_chat_model(self, name: str) -> bool:
+        """Require local model metadata before selecting an unfamiliar tag automatically."""
+        if name.endswith(("-cloud", ":cloud")):
+            return False
+        info = self.client.show(name)
+        return bool(info.modelinfo) and "completion" in (info.capabilities or ())
 
     def is_current_model(self, name: str) -> bool:
         return name.removesuffix(":latest") == self.model.removesuffix(":latest")
@@ -58,6 +66,8 @@ class OllamaClient:
             self.client.close()
 
     def chat(self, query: LlmQueryData) -> str:
+        if not self.model:
+            raise ValueError("Choose an installed chat model with /model <name> first.")
         # An interrupted request can still leave a runner loaded on the server.
         self._used = True
         try:
@@ -77,10 +87,11 @@ class OllamaClient:
             options=model_options(self.model, self.thinking_enabled),
             stream=query.on_text_event is not None,
         )
-        if query.on_text_event is None:
+        if isinstance(response, ChatResponse):
             reason = response.done_reason
             answer = (response.message.content or "").strip()
         else:
+            assert query.on_text_event is not None
             parts = []
             reason = None
             try:
@@ -98,5 +109,8 @@ class OllamaClient:
         if not answer:
             raise ValueError(f"Ollama returned an empty reply for {self.model}.")
         if reason == "length":
-            print("\nOllama reached its token limit. Ask to continue or shorten the prompt.", file=sys.stderr)
+            print(
+                "\nOllama reached its token limit. Ask to continue or shorten the prompt.",
+                file=sys.stderr,
+            )
         return answer

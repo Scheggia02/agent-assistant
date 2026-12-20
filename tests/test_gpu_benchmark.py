@@ -32,7 +32,9 @@ class GPUComparisonTests(unittest.TestCase):
             self.assertEqual(row["temperatures_c"]["cpu"]["peak"], 90)
 
     def test_detects_fallback_and_missing_evidence(self):
-        log = "offloaded 33/33 layers to GPU\nflash_attn = disabled\nK (f16): 32 MiB, V (f16): 32 MiB"
+        log = (
+            "offloaded 33/33 layers to GPU\nflash_attn = disabled\nK (f16): 32 MiB, V (f16): 32 MiB"
+        )
         self.assertFalse(gpu.inspect_run(log, False, "f16", -1)["issues"])
         self.assertEqual(len(gpu.inspect_run(log, True, "q8_0", 24)["issues"]), 3)
         self.assertEqual(len(gpu.inspect_run("", False, "f16", -1)["issues"]), 3)
@@ -40,7 +42,10 @@ class GPUComparisonTests(unittest.TestCase):
     def test_hybrid_requires_exact_split(self):
         self.assertEqual([r[3] for r in gpu.HYBRID_RUNS], [-1, 30, 28, 24, 20])
         self.assertTrue(all(r[1:3] == (True, "q8_0") for r in gpu.HYBRID_RUNS))
-        log = "offloaded 24/33 layers to GPU\nflash_attn = enabled\nK (q8_0): 32 MiB, V (q8_0): 32 MiB"
+        log = (
+            "offloaded 24/33 layers to GPU\nflash_attn = "
+            "enabled\nK (q8_0): 32 MiB, V (q8_0): 32 MiB"
+        )
         self.assertEqual(
             gpu.inspect_run(log, True, "q8_0", 28)["issues"],
             ["unexpected layer placement"],

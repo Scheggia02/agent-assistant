@@ -1,11 +1,13 @@
 from enum import Enum, auto
 
 
-class EInputType(Enum):
+class InputType(Enum):
     QUIT = auto()
     RESET_CHAT = auto()
     PUSH_TO_TALK = auto()
     PERSONALITY = auto()
+    MICROPHONE = auto()
+    LIVE = auto()
     WAKE = auto()
     MUTE = auto()
     TTS = auto()
@@ -16,28 +18,30 @@ class EInputType(Enum):
 
 
 _COMMANDS = {
-    "/quit": EInputType.QUIT,
-    "/q": EInputType.QUIT,
-    "/exit": EInputType.QUIT,
-    "/reset": EInputType.RESET_CHAT,
-    "/r": EInputType.RESET_CHAT,
-    "/voice": EInputType.PUSH_TO_TALK,
-    "/v": EInputType.PUSH_TO_TALK,
-    "/persona": EInputType.PERSONALITY,
-    "/p": EInputType.PERSONALITY,
-    "/wake": EInputType.WAKE,
-    "/mute": EInputType.MUTE,
-    "/tts": EInputType.TTS,
-    "/think": EInputType.THINKING,
-    "/thinking": EInputType.THINKING,
-    "/model": EInputType.MODEL,
-    "/help": EInputType.HELP,
-    "/h": EInputType.HELP,
+    "/quit": InputType.QUIT,
+    "/q": InputType.QUIT,
+    "/exit": InputType.QUIT,
+    "/reset": InputType.RESET_CHAT,
+    "/r": InputType.RESET_CHAT,
+    "/voice": InputType.PUSH_TO_TALK,
+    "/v": InputType.PUSH_TO_TALK,
+    "/persona": InputType.PERSONALITY,
+    "/p": InputType.PERSONALITY,
+    "/mic": InputType.MICROPHONE,
+    "/live": InputType.LIVE,
+    "/wake": InputType.WAKE,
+    "/mute": InputType.MUTE,
+    "/tts": InputType.TTS,
+    "/think": InputType.THINKING,
+    "/thinking": InputType.THINKING,
+    "/model": InputType.MODEL,
+    "/help": InputType.HELP,
+    "/h": InputType.HELP,
 }
 
 
-def resolve_input(text: str) -> tuple[EInputType, str]:
+def resolve_input(text: str) -> tuple[InputType, str]:
     parts = text.split(maxsplit=1)
     if parts and parts[0].lower() in _COMMANDS:
         return _COMMANDS[parts[0].lower()], parts[1].strip() if len(parts) > 1 else ""
-    return EInputType.PROMPT, text
+    return InputType.PROMPT, text

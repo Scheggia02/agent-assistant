@@ -1,5 +1,8 @@
 import os
-from contextlib import contextmanager
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import Future
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
@@ -9,13 +12,19 @@ from time import monotonic
 import numpy as np
 import sounddevice as sd
 
+from .audio import AudioRecorder
 from .audio_config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
 from .config import PERSONAS
+from .personas.base import Persona
+from .playback_reference import PlaybackReference
 from .terminal import Terminal
 
 FRAME_MS = 80
-SILENCE_MS = 1440
-SPEECH_START = 0.5
+MAX_SILENCE_MS = 1440
+SPEECH_START = 0.45
+LIVE_PREROLL_MS = 400
+LIVE_START_FRAMES = 2
+LIVE_ECHO_TAIL_MS = 240
 SPEECH_CONTINUE = 0.25
 SPEECH_TIMEOUT_MS = 4000
 MAX_RECORDING_MS = 60000
@@ -28,8 +37,9 @@ VAD_FRAME_SAMPLES = 640
 
 # Sherpa keyword spotting.
 KEYWORD_THREADS = 1
-KEYWORD_SCORE = 1.5
-KEYWORD_THRESHOLD = 0.15
+KEYWORD_PATHS = 8
+KEYWORD_SCORE = 3.5
+KEYWORD_THRESHOLD = 0.10
 
 CUE_HZ = 880
 CUE_MS = 100
@@ -42,7 +52,7 @@ KEYWORD_MODEL = MODELS / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 class SpeechDetector:
     """Run the local Silero model on successive PCM frames of one utterance."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         import onnxruntime as ort
 
         options = ort.SessionOptions()
@@ -53,12 +63,12 @@ class SpeechDetector:
         self.rate = np.array(SPEECH_HZ, dtype=np.int64)
         self.reset_states()
 
-    def reset_states(self):
+    def reset_states(self) -> None:
         # Silero recurrent state dimensions: layers, batch, hidden units.
         self.h = np.zeros((2, 1, 64), dtype=np.float32)
         self.c = np.zeros_like(self.h)
 
-    def predict(self, pcm, *, frame_size):
+    def predict(self, pcm: np.ndarray, *, frame_size: int) -> float:
         scores = []
         for frame in pcm.reshape(-1, frame_size):
             inputs = {
@@ -68,21 +78,19 @@ class SpeechDetector:
                 "c": self.c,
             }
             score, self.h, self.c = self.model.run(None, inputs)
-            scores.append(score.item())
+            scores.append(np.asarray(score).item())
         return float(np.mean(scores))
 
 
 class NameDetector:
     """Listen for the active persona’s wake phrase."""
 
-    def __init__(self, profile):
+    def __init__(self, profile: Persona) -> None:
         from sherpa_onnx import KeywordSpotter
 
         folder = KEYWORD_MODEL
         if not (folder / "tokens.txt").is_file():
-            raise FileNotFoundError(
-                "Run bash scripts/setup_wake.sh for named wake phrases"
-            )
+            raise FileNotFoundError("Run bash scripts/setup_wake.sh for named wake phrases")
         suffix = "-epoch-12-avg-2-chunk-16-left-64.onnx"
         # Sherpa reads the tokenized phrase from a file during initialization.
         with TemporaryDirectory() as folder_tmp:
@@ -95,14 +103,15 @@ class NameDetector:
                 joiner=str(folder / ("joiner" + suffix)),
                 keywords_file=str(keywords),
                 num_threads=KEYWORD_THREADS,
+                max_active_paths=KEYWORD_PATHS,
                 keywords_score=KEYWORD_SCORE,
                 keywords_threshold=KEYWORD_THRESHOLD,
             )
 
-    def reset(self):
+    def reset(self) -> None:
         self.stream = self.model.create_stream()
 
-    def predict(self, pcm):
+    def predict(self, pcm: np.ndarray) -> bool:
         self.stream.accept_waveform(SPEECH_HZ, pcm.astype(np.float32) / PCM16_SCALE)
         while self.model.is_ready(self.stream):
             self.model.decode_stream(self.stream)
@@ -113,24 +122,32 @@ class NameDetector:
 
 
 class WakeListener:
-    def __init__(self, recorder, send, interrupt=None, *, playback=None):
+    def __init__(
+        self,
+        recorder: AudioRecorder,
+        send: Callable[[np.ndarray], Future[None] | None],
+        interrupt: Callable[[], None] | None = None,
+        *,
+        playback: PlaybackReference | None = None,
+    ) -> None:
         self.playback = playback
         self.debug = os.getenv("WAKE_DEBUG") == "1"
         self.interrupt = interrupt
         self.recorder = recorder
-        self.device = recorder.device
+        self.live = False
         self.send = send
         self.stop = Event()
         self.thread = None
         self.profile = PERSONAS["jarvis"]
         self.detector = None
+        self.vad = None
         self.report_input = True
 
     @property
-    def active(self):
+    def active(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
 
-    def set_persona(self, profile):
+    def set_persona(self, profile: Persona) -> None:
         if profile == self.profile:
             return
         resume = self.active
@@ -141,23 +158,13 @@ class WakeListener:
             self.start()
 
     @property
-    def mic_label(self):
-        return "default" if self.device is None else self.device
+    def mic_label(self) -> str | int:
+        return "default" if self.recorder.device is None else self.recorder.device
 
-    def select_device(self, device):
-        """Check the new input before releasing a working microphone."""
-        info = sd.query_devices(device, "input")
-        sd.check_input_settings(
-            device=device,
-            channels=1,
-            dtype="float32",
-            samplerate=self.recorder.sample_rate,
-        )
-        self.mute()
-        self.device = device
-        print(f"Wake mic {device} — {info['name']}")
-
-    def start(self):
+    def start(self, *, live: bool | None = None) -> None:
+        if live is not None and live != self.live:
+            self.mute()
+            self.live = live
         if self.active:
             return
         self.stop.clear()
@@ -165,15 +172,16 @@ class WakeListener:
         self.thread = Thread(target=self._listen, daemon=True)
         self.thread.start()
 
-    def mute(self):
+    def mute(self) -> None:
         self.stop.set()
         if self.thread:
             self.thread.join()
             self.thread = None
 
     def _load(self):
+        if self.vad is None:
+            self.vad = SpeechDetector()
         self.detector = NameDetector(self.profile)
-        self.vad = SpeechDetector()
 
     @contextmanager
     def _stream(self):
@@ -181,14 +189,12 @@ class WakeListener:
 
         def capture(data, count, timing, status):
             # PortAudio reuses this memory as soon as the callback returns.
-            try:
+            with suppress(Full):  # Never block the audio thread if inference falls behind.
                 chunks.put_nowait(data[:, 0].copy())
-            except Full:
-                pass  # Never block the audio thread if inference falls behind.
 
         # Let JACK choose the native block size, as in manual push-to-talk.
         with sd.InputStream(
-            device=self.device,
+            device=self.recorder.device,
             channels=1,
             samplerate=self.recorder.sample_rate,
             dtype="float32",
@@ -206,19 +212,19 @@ class WakeListener:
             except Empty:
                 if monotonic() - last_input >= INPUT_TIMEOUT_SECONDS:
                     raise RuntimeError(
-                        f"No audio from microphone {self.mic_label} for {INPUT_TIMEOUT_SECONDS} seconds"
-                    )
+                        f"No audio from microphone {self.mic_label} "
+                        f"for {INPUT_TIMEOUT_SECONDS} seconds"
+                    ) from None
                 continue
             last_input = monotonic()
             pending = np.concatenate((pending, chunk))
             while len(pending) >= size and not self.stop.is_set():
                 raw, pending = pending[:size], pending[size:]
-                pcm = np.clip(
-                    self.recorder.resample(raw) * PCM16.max, PCM16.min, PCM16.max
-                )
+                pcm = np.clip(self.recorder.resample(raw) * PCM16.max, PCM16.min, PCM16.max)
                 yield raw, pcm.astype(np.int16)
 
     def _wait(self):
+        assert self.detector is not None
         self.detector.reset()
         peak = 0.0
         debug_peak = 0.0
@@ -232,7 +238,7 @@ class WakeListener:
                         flush=True,
                     )
                 playing = self.playback is not None and self.playback.active
-                if playing:
+                if playing and self.playback is not None:
                     pcm = self.playback.suppress(pcm)
                 if self.detector.predict(pcm):
                     Terminal.clear_status()
@@ -253,9 +259,7 @@ class WakeListener:
                     if index * FRAME_MS >= INPUT_REPORT_MS:
                         print(f"Mic {self.mic_label} peak {peak:.4f}", flush=True)
                         if peak < QUIET_PEAK:
-                            print(
-                                "Very quiet input. Check microphone selection and mute."
-                            )
+                            print("Very quiet input. Check microphone selection and mute.")
                         self.report_input = False
         return False
 
@@ -265,7 +269,8 @@ class WakeListener:
         tone = CUE_VOLUME * np.sin(2 * np.pi * CUE_HZ * t) * np.hanning(len(t))
         sd.play(tone.astype(np.float32), samplerate=rate, blocking=True)
 
-    def _capture(self):
+    def _capture(self) -> np.ndarray | None:
+        assert self.vad is not None
         self.vad.reset_states()
         frames = []
         last_voice = 0
@@ -277,11 +282,9 @@ class WakeListener:
                 if self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES) >= threshold:
                     last_voice = len(frames)
                 if not last_voice and len(frames) * FRAME_MS >= SPEECH_TIMEOUT_MS:
-                    print(
-                        f"No speech detected. Say {self.profile.wake_phrase} to try again."
-                    )
+                    print(f"No speech detected. Say {self.profile.wake_phrase} to try again.")
                     return None
-                if last_voice and (len(frames) - last_voice) * FRAME_MS >= SILENCE_MS:
+                if last_voice and (len(frames) - last_voice) * FRAME_MS >= MAX_SILENCE_MS:
                     break
                 if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
                     print(
@@ -293,8 +296,63 @@ class WakeListener:
             return np.concatenate(frames)
         return None
 
+    def _live(self):
+        """Keep one input stream open, discarding audio during the assistant's turn."""
+        if self.vad is None:
+            self.vad = SpeechDetector()
+        self.vad.reset_states()
+        preroll = deque(maxlen=LIVE_PREROLL_MS // FRAME_MS)
+        frames = []
+        voiced = quiet = tail = 0
+        pending = None
+        with self._stream() as stream:
+            print(
+                f"Live conversation on mic {self.mic_label}. Speak freely. /mute to stop.",
+                flush=True,
+            )
+            for raw, pcm in self._frames(stream):
+                if (pending is not None and not pending.done()) or (
+                    self.playback is not None and self.playback.active
+                ):
+                    tail = LIVE_ECHO_TAIL_MS
+                    continue
+                if tail:
+                    if tail == LIVE_ECHO_TAIL_MS:
+                        self.vad.reset_states()
+                        preroll.clear()
+                        frames.clear()
+                        voiced = quiet = 0
+                    tail = max(0, tail - FRAME_MS)
+                    continue
+
+                score = self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES)
+                if not frames:
+                    preroll.append(raw.copy())
+                    voiced = voiced + 1 if score >= SPEECH_START else 0
+                    if voiced < LIVE_START_FRAMES:
+                        continue
+                    frames.extend(preroll)
+                    preroll.clear()
+                    print("Listening...", flush=True)
+                else:
+                    quiet = 0 if score >= SPEECH_CONTINUE else quiet + FRAME_MS
+                    if len(frames) * FRAME_MS < MAX_RECORDING_MS:
+                        frames.append(raw.copy())
+                if quiet < MAX_SILENCE_MS:
+                    continue
+                if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
+                    print("Recording too long. Try a shorter request.")
+                elif not self.stop.is_set():
+                    pending = self.send(np.concatenate(frames))
+                frames.clear()
+                voiced = quiet = 0
+                self.vad.reset_states()
+
     def _listen(self):
         try:
+            if self.live:
+                self._live()
+                return
             if self.detector is None:
                 self._load()
             while not self.stop.is_set() and self._wait():
@@ -318,4 +376,4 @@ class WakeListener:
                     except RuntimeError as error:
                         print(f"Voice turn failed: {error}")
         except Exception as error:  # noqa: BLE001 - surface thread failures and keep manual input available
-            print(f"Wake listening stopped: {error}. Use /v for manual input.")
+            print(f"Listening stopped: {error}. Use /v for manual input.")

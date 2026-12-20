@@ -43,18 +43,14 @@ class PersonaTests(unittest.TestCase):
         self.interrupt.assert_not_called()
 
     def test_switch_preserves_history_and_reset_preserves_persona(self):
-        self.commands(
-            "remember this", "/persona TARS", "next", "/persona iris", "/reset"
-        )
+        self.commands("remember this", "/persona TARS", "next", "/persona iris", "/reset")
         messages = self.llm.chat.call_args.args[0].messages
         self.assertEqual(messages[0]["content"], system_prompt("tars"))
-        self.assertEqual(
-            [m["content"] for m in messages[1:]], ["remember this", "Done", "next"]
-        )
+        self.assertEqual([m["content"] for m in messages[1:]], ["remember this", "Done", "next"])
         self.assertEqual(
             self.chat.system_prompts, [{"role": "system", "content": system_prompt("iris")}]
         )
-        self.assertEqual(self.chat.user_promps, [])
+        self.assertEqual(self.chat.history, [])
         self.speaker.select_voice.assert_called_with(PERSONAS["iris"])
         self.assertEqual(self.interrupt.call_count, 2)
 
@@ -93,9 +89,7 @@ class PersonaTests(unittest.TestCase):
         self.assertGreater(second["speed"], first["speed"])
         speaker.select_voice(PERSONAS["tars"])
         speaker._kokoro("Ready?")
-        model.create.assert_called_with(
-            "Ready?", voice="am_michael", lang="en-us", speed=1.0
-        )
+        model.create.assert_called_with("Ready?", voice="am_michael", lang="en-us", speed=1.0)
 
     def test_missing_voice_keeps_current_prompt(self):
         self.speaker.select_voice.side_effect = FileNotFoundError("missing voice")

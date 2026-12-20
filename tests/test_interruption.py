@@ -24,9 +24,7 @@ class InterruptionTests(unittest.TestCase):
         voice = rng.integers(-800, 800, size=1280, dtype=np.int16)
         ref.begin(samples, 16000)
         ref.position = 10000
-        echo = ((samples[7300:8580] + 0.4 * samples[7260:8540]) * 32767).astype(
-            np.int16
-        )
+        echo = ((samples[7300:8580] + 0.4 * samples[7260:8540]) * 32767).astype(np.int16)
         mixed = voice + echo
         self.assertLess(np.std(ref.suppress(echo)), 20)
         self.assertLess(np.std(ref.suppress(mixed) - voice), 60)
@@ -112,7 +110,7 @@ class InterruptionTests(unittest.TestCase):
         conversation.llm.chat.side_effect = generate
         reply = Reply(conversation=conversation, question="Hi", stop=stop)
         self.assertEqual(reply.run(), "")
-        self.assertEqual(conversation.user_promps, [])
+        self.assertEqual(conversation.history, [])
 
     def test_skipping_audio_keeps_the_text_reply(self):
         speaker = Mock()
@@ -128,7 +126,7 @@ class InterruptionTests(unittest.TestCase):
         conversation.llm.chat.side_effect = generate
         reply = Reply(conversation=conversation, question="Hi", speech=speech, stop=Event())
         self.assertEqual(reply.run(), "Partial answer.")
-        self.assertEqual(conversation.user_promps[-1]["content"], "Partial answer.")
+        self.assertEqual(conversation.history[-1]["content"], "Partial answer.")
         speaker.render.assert_not_called()
 
     def test_interrupt_closes_stream_and_skips_queued_sentences(self):
@@ -141,9 +139,7 @@ class InterruptionTests(unittest.TestCase):
 
         def chunks():
             try:
-                yield ChatResponse(
-                    message={"role": "assistant", "content": "One. Two. "}
-                )
+                yield ChatResponse(message={"role": "assistant", "content": "One. Two. "})
                 self.assertTrue(started.wait(2))
                 stop.set()
                 yield ChatResponse(message={"role": "assistant", "content": "Three."})
@@ -160,7 +156,7 @@ class InterruptionTests(unittest.TestCase):
             self.assertEqual(reply.run(), "")
         self.assertTrue(closed.is_set())
         speaker.render.assert_called_once_with("One.")
-        self.assertEqual(conversation.user_promps, [])
+        self.assertEqual(conversation.history, [])
 
     def test_wake_listener_interrupts_before_each_cue(self):
         actions = []
@@ -205,6 +201,7 @@ class InterruptionTests(unittest.TestCase):
             return "/quit"
 
         with (
+            patch("agent_assistant.application.OllamaClient"),
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch.object(Reply, "run", reply),
@@ -215,5 +212,5 @@ class InterruptionTests(unittest.TestCase):
                 patch("agent_assistant.application.SpeechRecognizer", return_value=recognizer),
                 patch("agent_assistant.application.SpeechSynthesizer"),
             ):
-                main()
+                main(preferences_path=None)
         self.assertEqual(calls, ["first", "next"])

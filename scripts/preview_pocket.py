@@ -18,21 +18,15 @@ def main():
     parser.add_argument("--text", default=LINE)
     args = parser.parse_args()
     names = args.voices or [
-        name
-        for name in VOICES
-        if (ROOT / "embeddings" / f"{name}.safetensors").is_file()
+        name for name in VOICES if (ROOT / "embeddings" / f"{name}.safetensors").is_file()
     ]
     if not names or set(names) - set(VOICES):
-        parser.error(
-            "Choose installed voices from uv run scripts/setup_pocket.py --list"
-        )
+        parser.error("Choose installed voices from uv run scripts/setup_pocket.py --list")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     engine = PocketEngine(ROOT, names[0])
     for index, name in enumerate(names):
         if index:
-            engine.state = engine.model.get_state_for_audio_prompt(
-                voice_file(ROOT, name)
-            )
+            engine.state = engine.model.get_state_for_audio_prompt(voice_file(ROOT, name))
         audio, rate = engine.render(args.text)
         if not audio.size or not np.isfinite(audio).all() or not np.any(audio):
             raise ValueError(f"No usable audio for {name}")

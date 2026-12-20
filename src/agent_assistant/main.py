@@ -2,22 +2,26 @@
 
 import signal
 from contextlib import ExitStack
+from pathlib import Path
 
+import sounddevice as sd
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
 from agent_assistant.application import Application
-from agent_assistant.config import OLLAMA_HOST, OLLAMA_MODEL, PERSONAS
-from agent_assistant.input_resolver import EInputType, resolve_input
+from agent_assistant.config import OLLAMA_HOST, PERSONAS
+from agent_assistant.input_resolver import InputType, resolve_input
+from agent_assistant.preferences import PREFERENCES_PATH
 from agent_assistant.terminal import Terminal
 
 
 def _terminate(signum, _):
     raise SystemExit(128 + signum)
 
-def main():
+
+def main(preferences_path: Path | None = PREFERENCES_PATH) -> None:
     print("Starting local robot assistant...")
-    app = Application()
+    app = Application(preferences_path)
     with ExitStack() as cleanup:
         for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
             if sig is not None:
@@ -30,8 +34,8 @@ def main():
         except (KeyboardInterrupt, EOFError):
             pass
 
-def run_console(app: Application):
-    print(f"Ollama model: {OLLAMA_MODEL} | Host: {OLLAMA_HOST}")
+
+def run_console(app: Application) -> None:
     prompt_session = Terminal.session("\n- You: ")
     while True:
         text = prompt_session.prompt()
@@ -42,27 +46,28 @@ def run_console(app: Application):
             continue
 
         command, arg = resolve_input(text)
-        if arg and command in (EInputType.QUIT, EInputType.RESET_CHAT, EInputType.MUTE):
+        if arg and command in (InputType.QUIT, InputType.RESET_CHAT, InputType.MUTE):
             print("This command takes no arguments.")
             continue
 
         match command:
-            case EInputType.QUIT:
+            case InputType.QUIT:
                 print("Goodbye!")
                 return
 
-            case EInputType.RESET_CHAT:
+            case InputType.RESET_CHAT:
                 app.reset_chat()
                 print("Conversation reset.")
 
-            case EInputType.MUTE:
+            case InputType.MUTE:
                 app.mute()
-                print("Wake listening off.")
+                print("Listening off.")
 
-            case EInputType.TTS:
+            case InputType.TTS:
                 match arg.lower():
                     case "on" | "off" as setting:
                         app.tts_enabled = setting == "on"
+                        app.remember(tts_enabled=app.tts_enabled)
                     case "":
                         pass
                     case _:
@@ -70,37 +75,73 @@ def run_console(app: Application):
                         continue
                 print(f"Spoken replies {'on' if app.tts_enabled else 'off'}.")
 
-            case EInputType.THINKING:
+            case InputType.THINKING:
                 match arg.lower():
                     case "on" | "off" as setting:
                         app.conversation.llm.set_thinking_enabled(setting == "on")
+                        app.remember(thinking=setting == "on")
+                        print(f"Turned {setting} Thinking Mode.")
                     case "":
-                        pass
+                        enabled = app.conversation.llm.thinking_enabled
+                        print(f"Thinking mode {'on' if enabled else 'off'}.")
                     case _:
                         print("Use /think, /think on or /think off.")
                         continue
 
-            case EInputType.WAKE | EInputType.PUSH_TO_TALK:
-                _microphone(app, command, arg)
+            case InputType.MICROPHONE:
+                try:
+                    app.microphone(arg)
+                except (ValueError, OSError, OverflowError, sd.PortAudioError) as error:
+                    print(f"Cannot select microphone. {error}")
 
-            case EInputType.PERSONALITY:
+            case InputType.WAKE | InputType.PUSH_TO_TALK | InputType.LIVE:
+                if arg:
+                    print("Use /mic <id or name> to select a microphone first.")
+                    continue
+                try:
+                    if command == InputType.PUSH_TO_TALK:
+                        app.push_to_talk()
+                    elif command == InputType.LIVE:
+                        app.start_live()
+                    else:
+                        app.start_wake()
+                except Exception as error:  # noqa: BLE001 - keep text input available
+                    print(f"Voice input unavailable: {error}")
+
+            case InputType.PERSONALITY:
                 _persona(app, arg.lower())
 
-            case EInputType.MODEL:
+            case InputType.MODEL:
                 _pick_llm_model(app, arg)
 
-            case EInputType.PROMPT:
+            case InputType.PROMPT:
                 try:
                     app.prompt(arg)
-                except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
+                except (
+                    ConnectionError,
+                    HTTPError,
+                    RequestError,
+                    ResponseError,
+                    ValueError,
+                ) as error:
                     print(f"\nOllama error: {error}")
                     print("Check that Ollama is running and your model is available.\n")
 
-            case EInputType.HELP:
-                print(f"Ollama model: {app.conversation.llm.model} | Host: {OLLAMA_HOST}")
-                print("- /wake [mic] to listen, /mute to stop")
-                print("- /voice [mic] for push-to-talk. Hold Space or the button to speak. Esc returns here.")
-                print("- /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.")
+            case InputType.HELP:
+                model = app.conversation.llm.model or "none selected"
+                print(f"Ollama model: {model} | Host: {OLLAMA_HOST}")
+                print("- /mic to list inputs, /mic <id or name> to select one.")
+                print("- /wake for the wake phrase")
+                print("- /live for continuous conversation")
+                print("- /mute to stop listening for a wake phrase.")
+                print(
+                    "- /voice for push-to-talk. Hold Space or "
+                    "the button to speak. Esc returns here."
+                )
+                print(
+                    "- /tts [on|off] for spoken replies. Press "
+                    "Enter at an empty prompt to skip audio."
+                )
                 print("- /thinking [on|off] for llm thinking mode usage.")
                 print("- /model [model_name] to list installed models or switch models.")
                 print("- /persona to choose a personality.")
@@ -108,25 +149,7 @@ def run_console(app: Application):
                 print("- /quit to exit.")
 
 
-def _microphone(app, command, arg):
-    wake = command == EInputType.WAKE
-    if arg and not arg.isdecimal():
-        name = "/wake" if wake else "/v"
-        print(f"Use {name} or {name} followed by a microphone number.")
-        return
-    try:
-        device = int(arg) if arg else None
-        if wake:
-            app.start_wake(device)
-        else:
-            app.push_to_talk(device)
-    except Exception as error:  # noqa: BLE001
-        # A missing desktop or audio device should leave text chat available.
-        message = "Cannot select wake microphone" if wake else "Voice input unavailable"
-        print(f"{message}: {error}")
-
-
-def _persona(app, key):
+def _persona(app: Application, key: str) -> None:
     if key not in PERSONAS:
         for name, profile in PERSONAS.items():
             marker = "*" if name == app.persona else " "
@@ -137,10 +160,11 @@ def _persona(app, key):
     except (OSError, ValueError) as error:
         print(f"Keeping {PERSONAS[app.persona].name}. {error}")
         return
+    app.remember(persona=key)
     print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
 
 
-def _pick_llm_model(app: Application, name: str):
+def _pick_llm_model(app: Application, name: str) -> None:
     llm = app.conversation.llm
     try:
         models = llm.list_models()
@@ -148,23 +172,23 @@ def _pick_llm_model(app: Application, name: str):
         print(f"Cannot list Ollama models: {error}")
         return
 
-    # Add automaticallly :latest if needed
     if name and name not in models and f"{name}:latest" in models:
         name += ":latest"
-    
-    # Search  
+
     if name in models:
         app.select_model(name)
+        app.remember(model=name)
         print(f"Set Ollama model: {llm.model}")
         return
 
     if name:
         print(f"Model '{name}' is not installed. Keeping {llm.model}.")
     if not models:
-        print("No models installed in Ollama.")
+        print("No models installed in Ollama. Run 'ollama pull <name>', then /model <name>.")
     for model in models:
         marker = "*" if llm.is_current_model(model) else " "
         print(f"{marker} /model {model}")
+
 
 if __name__ == "__main__":
     main()

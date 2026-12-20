@@ -34,6 +34,7 @@ def estimated_tokens(text: str) -> int:
             total += len(part.encode())
     return total
 
+
 def store_prompt(prompt_list: list[dict[str, str]], role: str, content: str) -> None:
     prompt_list.append(
         {
@@ -42,18 +43,21 @@ def store_prompt(prompt_list: list[dict[str, str]], role: str, content: str) -> 
         }
     )
 
+
 class Conversation:
-    def __init__(self, llm: OllamaClient, system_prompt: str):
+    """Keep complete exchanges within the active model’s context budget."""
+
+    def __init__(self, llm: OllamaClient, system_prompt: str) -> None:
         self.llm = llm
         self.system_prompts: list[dict[str, str]] = []
-        self.user_promps: list[dict[str, str]] = []
+        self.history: list[dict[str, str]] = []
         self.store_system_prompt(system_prompt)
 
     def store_system_prompt(self, content_text: str) -> None:
         store_prompt(self.system_prompts, "system", content_text)
 
     def store_user_prompt(self, content_text: str) -> None:
-        store_prompt(self.user_promps, "user", content_text)
+        store_prompt(self.history, "user", content_text)
 
     def ask(self, user_query: UserQueryData) -> str:
         user_message = {"role": "user", "content": user_query.text}
@@ -67,16 +71,15 @@ class Conversation:
             - estimated_tokens(user_query.text)
         )
 
-        start = len(self.user_promps)
+        start = len(self.history)
         while start >= 2:
-            pair = self.user_promps[start - 2 : start]
+            pair = self.history[start - 2 : start]
             remaining -= sum(estimated_tokens(m["content"]) for m in pair)
             if remaining < 0:
                 break
             start -= 2
 
-        # Send llm query and get its answer
-        history = self.user_promps[start:]
+        history = self.history[start:]
         llm_query = LlmQueryData(
             messages=[*system, *history, user_message],
             on_text_event=user_query.on_text_event,
@@ -85,11 +88,11 @@ class Conversation:
         if user_query.stop and user_query.stop.is_set():
             raise ReplyInterrupted
 
-        self.user_promps = [*history, user_message, {"role": "assistant", "content": answer}]
+        self.history = [*history, user_message, {"role": "assistant", "content": answer}]
         return answer
 
     def set_system_prompt(self, prompt: str) -> None:
         self.system_prompts[0] = {"role": "system", "content": prompt}
 
-    def reset(self):
-        self.user_promps.clear()
+    def reset(self) -> None:
+        self.history.clear()

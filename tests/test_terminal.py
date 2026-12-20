@@ -57,9 +57,9 @@ class TerminalTests(unittest.TestCase):
         self.chat.llm.thinking_enabled = True
         Reply(conversation=self.chat, assistant_name="Iris", question="Hey").run()
         self.assertIn("Iris (Thinking):", self.visible_text())
-        self.assertEqual(self.chat.user_promps[0]["content"], "Hey")
+        self.assertEqual(self.chat.history[0]["content"], "Hey")
         self.assert_reply("Hi there.")
-        self.assertEqual(self.chat.user_promps[-1]["content"], "Hi there.")
+        self.assertEqual(self.chat.history[-1]["content"], "Hi there.")
 
     def test_cleanup_on_failure_or_interrupt(self):
         for message in ("Transcribing...", "Agent is thinking..."):

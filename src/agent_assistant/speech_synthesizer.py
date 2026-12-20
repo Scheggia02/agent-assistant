@@ -1,5 +1,7 @@
+from collections.abc import Iterator
 from pathlib import Path
 from threading import Event
+from typing import cast
 
 import numpy as np
 import sounddevice as sd
@@ -25,7 +27,7 @@ SHORT_REPLY_WORDS = 5
 SHORT_REPLY_SLOWDOWN = 0.04
 
 
-def _load_engine(directory, engine, voice):
+def _load_engine(directory: Path, engine: str, voice: str) -> PocketEngine | Kokoro:
     if engine == "pocket":
         return PocketEngine(directory, voice)
     if engine != "kokoro":
@@ -44,11 +46,11 @@ class SpeechSynthesizer:
         self,
         model_dir: Path | None = None,
         *,
-        engine=TTS_ENGINE,
-        voice=None,
-        effect=TTS_EFFECT,
-        speed=TTS_SPEED,
-    ):
+        engine: str = TTS_ENGINE,
+        voice: str | None = None,
+        effect: str = TTS_EFFECT,
+        speed: float = TTS_SPEED,
+    ) -> None:
         if not MIN_SPEED <= speed <= MAX_SPEED:
             raise ValueError(f"TTS_SPEED must be between {MIN_SPEED} and {MAX_SPEED}")
         self.engine = engine
@@ -70,11 +72,7 @@ class SpeechSynthesizer:
         """Keep the live echo reference and reuse Kokoro across voice changes."""
         directory = MODEL_ROOT / profile.engine
         voice_changed = self.voice != profile.voice and profile.engine != "kokoro"
-        if (
-            self.engine != profile.engine
-            or self.model_dir != directory
-            or voice_changed
-        ):
+        if self.engine != profile.engine or self.model_dir != directory or voice_changed:
             # Only replace the current engine after a successful load.
             self.model = _load_engine(directory, profile.engine, profile.voice)
         self._blend = profile.blend
@@ -111,28 +109,28 @@ class SpeechSynthesizer:
             finally:
                 output.close()
 
-    def pocket_parts(self, sentence):
+    def pocket_parts(self, sentence: str) -> Iterator[tuple[np.ndarray, int]]:
         text = speech_text(sentence)
         if not text:
             return
-        for part in self.model.parts(text):
-            samples, rate = self.model.render_part(part, self.speed)
+        model = cast(PocketEngine, self.model)
+        for part in model.parts(text):
+            samples, rate = model.render_part(part, self.speed)
             yield apply_effect(samples, rate, self.effect), rate
 
     def _pocket(self, text):
-        samples, rate = self.model.render(text, self.speed)
+        samples, rate = cast(PocketEngine, self.model).render(text, self.speed)
         return apply_effect(samples, rate, self.effect), rate
 
-    def _kokoro(self, text):
-
+    def _kokoro(self, text: str):
+        model = cast(Kokoro, self.model)
         voice = self.voice or KOKORO_VOICE
         lang = "en-us" if voice.startswith("a") else "en-gb"
         speed = self.speed
         if self._blend:
             if self._style is None:
-                self._style = sum(
-                    self.model.get_voice_style(name) * weight
-                    for name, weight in self._blend
+                self._style = np.asarray(
+                    sum(model.get_voice_style(name) * weight for name, weight in self._blend)
                 )
             voice = self._style
             # Light pacing changes per streamed sentence, without spoken tags.
@@ -142,4 +140,4 @@ class SpeechSynthesizer:
                 speed += EXCLAMATION_SPEEDUP
             elif len(text.split()) <= SHORT_REPLY_WORDS:
                 speed -= SHORT_REPLY_SLOWDOWN
-        return self.model.create(text, voice=voice, lang=lang, speed=speed)
+        return model.create(text, voice=voice, lang=lang, speed=speed)

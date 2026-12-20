@@ -1,3 +1,4 @@
+import contextlib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -47,10 +48,8 @@ class ReplyPlaybackTests(unittest.TestCase):
                 callback(out, 5, None, None)
                 np.testing.assert_array_equal(out[:, 0], [1, 1, 1, -1, -1])
                 self.assertEqual(speaker.playback.position, 2)
-                try:
+                with contextlib.suppress(sd.CallbackStop):
                     callback(out, 5, None, None)
-                except sd.CallbackStop:
-                    pass
                 np.testing.assert_array_equal(out[:, 0], [-1, -1, 0, 0, 0])
                 stream.call_args.kwargs["finished_callback"]()
                 self.assertEqual(result.result(2), "First. Second.")

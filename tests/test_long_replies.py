@@ -21,18 +21,18 @@ class LongReplyTests(unittest.TestCase):
         conversation.ask(UserQueryData("old question"))
         llm.chat.return_value = "recent answer"
         conversation.ask(UserQueryData("recent question"))
-        history = conversation.user_promps.copy()
+        history = conversation.history.copy()
         llm.chat.side_effect = [ConnectionError(), "OK"]
         with self.assertRaises(ConnectionError):
             conversation.ask(UserQueryData("retry"))
-        self.assertEqual(conversation.user_promps, history)
+        self.assertEqual(conversation.history, history)
         conversation.ask(UserQueryData("retry"))
         self.assertEqual(
             [m["content"] for m in llm.chat.call_args.args[0].messages],
             ["persona", "recent question", "recent answer", "retry"],
         )
         self.assertEqual(
-            [m["content"] for m in conversation.user_promps],
+            [m["content"] for m in conversation.history],
             ["recent question", "recent answer", "retry", "OK"],
         )
 

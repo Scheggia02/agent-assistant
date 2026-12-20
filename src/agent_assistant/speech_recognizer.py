@@ -36,7 +36,7 @@ class SpeechRecognizer:
         compute_type: str = "int8",
         cpu_threads: int = WHISPER_THREADS,
         cpu_fallback: bool = False,
-    ):
+    ) -> None:
         self.cpu_threads = cpu_threads
         self._can_fallback = cpu_fallback and device == "cuda"
         try:
@@ -94,9 +94,7 @@ class SpeechRecognizer:
 
         Terminal.clear_status()
         if info.duration_after_vad == 0:
-            print(
-                "Speech filter found no voice. Check the push-to-talk mic and input level."
-            )
+            print("Speech filter found no voice. Check the push-to-talk mic and input level.")
         else:
             print(
                 f"Speech filter kept {info.duration_after_vad:.2f}s but Whisper decoded no words."

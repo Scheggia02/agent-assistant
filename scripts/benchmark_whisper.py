@@ -26,9 +26,7 @@ def benchmark(device, audio):
         cpu_threads=WHISPER_THREADS,
     )
     engine = recognizer.model.model
-    if engine.device != device or engine.compute_type != (
-        "float16" if gpu else "int8_float32"
-    ):
+    if engine.device != device or engine.compute_type != ("float16" if gpu else "int8_float32"):
         raise RuntimeError(f"Unexpected backend: {engine.device} {engine.compute_type}")
     recognizer.transcribe(audio, vad_filter=False)  # warm up
     timings = []
@@ -67,9 +65,7 @@ def main():
         else:
             print("CUDA FP16 unavailable. Only CPU was benchmarked.")
     elif os.environ.get("TEST_ROCM") == "1":
-        result = subprocess.run(
-            ["bash", "scripts/rocm.sh", "gpu-test"], input=data, check=False
-        )
+        result = subprocess.run(["bash", "scripts/rocm.sh", "gpu-test"], input=data, check=False)
         sys.exit(result.returncode)
 
 

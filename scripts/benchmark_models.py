@@ -99,9 +99,7 @@ def measure(client, model, case, options=OPTIONS, thinking=False):
         "first": first,
         "sentence": sentence or elapsed,
         "seconds": elapsed,
-        "tokens_s": chunk.eval_count * 1e9 / chunk.eval_duration
-        if chunk.eval_duration
-        else None,
+        "tokens_s": chunk.eval_count * 1e9 / chunk.eval_duration if chunk.eval_duration else None,
         "passed": None if expected is None else answer.strip() == expected,
         "truncated": chunk.done_reason == "length",
     }
@@ -171,7 +169,10 @@ def main():
     mode.add_argument(
         "--qwen",
         choices=("chat", "think", "study-light", "study-heavy"),
-        help="Compare Qwen 3.5 9B Q4 and Q6. Use study-light for a short comparison or study-heavy for full coverage.",
+        help=(
+            "Compare Qwen 3.5 9B Q4 and Q6. Use study-light for a "
+            "short comparison or study-heavy for full coverage."
+        ),
     )
     mode.add_argument(
         "--study",
@@ -193,9 +194,7 @@ def main():
     args = parser.parse_args()
     if bool(args.study) != bool(args.models):
         parser.error("Use --study light|heavy together with --models TAG [TAG ...].")
-    study = args.study or {"study-light": "light", "study-heavy": "heavy"}.get(
-        args.qwen
-    )
+    study = args.study or {"study-light": "light", "study-heavy": "heavy"}.get(args.qwen)
     if args.think and not study:
         parser.error("--think requires a study benchmark.")
     if args.uncapped and not study:
@@ -229,17 +228,14 @@ def main():
             report = REPORT.with_name(f"qwen-{args.qwen}.json")
             for name, precision in zip(models, ("Q4_K_M", "Q6_K"), strict=True):
                 item = installed.get(name)
-                if item and (
-                    not item.details or item.details.quantization_level != precision
-                ):
+                if item and (not item.details or item.details.quantization_level != precision):
                     actual = item.details.quantization_level if item.details else None
                     print(f"{name}: expected {precision}, got {actual or 'unknown'}.")
                     return 1
         missing = [m for m in models if m not in installed]
         if missing:
             print(
-                "Missing models. Install with "
-                + " && ".join(f"ollama pull {m}" for m in missing)
+                "Missing models. Install with " + " && ".join(f"ollama pull {m}" for m in missing)
             )
             if args.qwen or study:
                 return 1
@@ -280,13 +276,12 @@ def main():
                 client.generate(model=model, keep_alive=0)
         if results:
             width = max(21, max(len(r["model"]) for r in results))
-            print(
-                f"{'Model':{width}} Checks    First text    First sentence    Tokens/s"
-            )
+            print(f"{'Model':{width}} Checks    First text    First sentence    Tokens/s")
             for r in sorted(results, key=lambda x: (-x["passed"], x["sentence"])):
                 rate = f"{r['tokens_s']:.1f}" if r["tokens_s"] else "n/a"
                 print(
-                    f"{r['model']:{width}} {r['passed']}/{r['total']}       {r['first']:.2f}s         {r['sentence']:.2f}s             {rate}"
+                    f"{r['model']:{width}} {r['passed']}/{r['total']}       {r['first']:.2f}s"
+                    f"         {r['sentence']:.2f}s             {rate}"
                 )
             print(f"Raw answers for conversation review saved in {report}")
         return 0 if len(results) == len(models) else 1

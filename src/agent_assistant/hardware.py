@@ -17,21 +17,19 @@ def _windows_cuda_paths():
     # Keep directory handles alive for DLLs loaded on the first transcription.
     root = Path(sysconfig.get_path("platlib")) / "nvidia"
     bins = sorted(path for path in root.glob("*/bin") if path.is_dir())
-    if bins:
+    register = getattr(os, "add_dll_directory", None)
+    if bins and register is not None:
         for directory in bins:
-            _DLL_HANDLES.append(os.add_dll_directory(str(directory)))
-        os.environ["PATH"] = os.pathsep.join(
-            [*map(str, bins), os.environ.get("PATH", "")]
-        )
+            _DLL_HANDLES.append(register(str(directory)))
+        os.environ["PATH"] = os.pathsep.join([*map(str, bins), os.environ.get("PATH", "")])
 
 
-def cuda_available():
+def cuda_available() -> bool:
     try:
         import ctranslate2 as ct
 
-        if (
-            not ct.get_cuda_device_count()
-            or "float16" not in ct.get_supported_compute_types("cuda")
+        if not ct.get_cuda_device_count() or "float16" not in ct.get_supported_compute_types(
+            "cuda"
         ):
             return False
         if sys.platform == "win32":
@@ -44,7 +42,7 @@ def cuda_available():
         return False
 
 
-def whisper_backend():
+def whisper_backend() -> str:
     # WHISPER_ROCM=1 is set by the Linux launcher after probing its isolated build.
     mode = os.getenv("WHISPER_ROCM", "auto")
     if mode == "0":
@@ -54,7 +52,7 @@ def whisper_backend():
     return "CUDA" if cuda_available() else "CPU"
 
 
-def prepare_runtime():
+def prepare_runtime() -> None:
     """Run before importing faster-whisper or the audio engines."""
     if sys.platform == "win32":
         _windows_cuda_paths()

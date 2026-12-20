@@ -80,15 +80,11 @@ class BenchmarkTests(unittest.TestCase):
                 ]
             )
             reply = ChatResponse(message={"role": "assistant", "content": "OK"})
-            client.chat.side_effect = lambda **kw: (
-                iter([reply]) if kw.get("stream") else reply
-            )
+            client.chat.side_effect = lambda **kw: iter([reply]) if kw.get("stream") else reply
             self.assertEqual(bench.main(), 0)
             self.assertTrue((Path(folder) / "qwen-think.json").exists())
             calls = [c.kwargs for c in client.chat.call_args_list]
-            self.assertTrue(
-                all(c["think"] and c["options"]["num_ctx"] == 8192 for c in calls)
-            )
+            self.assertTrue(all(c["think"] and c["options"]["num_ctx"] == 8192 for c in calls))
             self.assertTrue(all(c["options"] == calls[0]["options"] for c in calls))
             self.assertEqual(
                 [c.kwargs for c in client.generate.call_args_list],

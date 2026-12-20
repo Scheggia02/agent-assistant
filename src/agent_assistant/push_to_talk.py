@@ -1,5 +1,8 @@
 """Focused push-to-talk session with one turn in flight at a time."""
 
+from collections.abc import Callable
+from concurrent.futures import Future
+
 import numpy as np
 import sounddevice as sd
 
@@ -8,7 +11,11 @@ from agent_assistant.audio import AudioRecorder
 REPLY_POLL_MS = 50
 
 
-def voice_window(recorder: AudioRecorder, submit, interrupt) -> None:
+def voice_window(
+    recorder: AudioRecorder,
+    submit: Callable[[np.ndarray], Future[None]],
+    interrupt: Callable[[], None],
+) -> None:
     import tkinter as tk
 
     window = tk.Tk()

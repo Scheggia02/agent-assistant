@@ -13,9 +13,7 @@ from agent_assistant.preferences import Preferences
 
 class PreferenceTests(unittest.TestCase):
     def setUp(self):
-        self.path = (
-            Path(self.enterContext(TemporaryDirectory())) / "data/preferences.json"
-        )
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "data/preferences.json"
         self.enterContext(patch("builtins.print"))
         self.enterContext(patch.dict(os.environ, OLLAMA_MODEL=""))
 
@@ -44,7 +42,7 @@ class PreferenceTests(unittest.TestCase):
         self.assertTrue(Preferences.load(self.path).thinking)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
-    def start(self):
+    def start(self, models=("test:latest",)):
         for name in (
             "DefaultAudioRecorder",
             "SpeechRecognizer",
@@ -54,22 +52,44 @@ class PreferenceTests(unittest.TestCase):
             "sd.check_input_settings",
         ):
             self.enterContext(patch(f"agent_assistant.application.{name}"))
-        self.enterContext(
-            patch("agent_assistant.application.whisper_backend", return_value="CPU")
-        )
-        self.enterContext(patch("agent_assistant.ollama_client.Client"))
+        self.enterContext(patch("agent_assistant.application.whisper_backend", return_value="CPU"))
+        client = self.enterContext(patch("agent_assistant.ollama_client.Client")).return_value
+        client.show.return_value.capabilities = ["completion"]
         self.enterContext(
             patch(
                 "agent_assistant.ollama_client.OllamaClient.list_models",
-                return_value=["test:latest"],
+                return_value=list(models),
             )
         )
-        self.enterContext(patch("agent_assistant.application.input_devices", return_value={7: "USB microphone"}))
+        self.enterContext(
+            patch("agent_assistant.application.input_devices", return_value={7: "USB microphone"})
+        )
         app = Application(self.path)
         self.addCleanup(app.stop)
         app.start()
         app.wake_listener.active = False
         return app
+
+    def test_startup_prefers_installed_default_or_sole_local_chat_model(self):
+        for models, expected in [
+            ([DEFAULT_MODEL, "other"], DEFAULT_MODEL),
+            (["other:latest"], "other:latest"),
+            (["first", "second"], ""),
+            ([], ""),
+            (["remote:cloud"], ""),
+        ]:
+            with self.subTest(models=models):
+                app = self.start(models)
+                llm = app.conversation.llm
+                self.assertEqual(llm.model, expected)
+                llm.client.pull.assert_not_called()
+                self.assertFalse(self.path.exists())
+                app.stop()
+
+    def test_saved_choice_wins_over_installed_default(self):
+        Preferences(model="saved").save(self.path)
+        app = self.start([DEFAULT_MODEL, "saved:latest"])
+        self.assertEqual(app.conversation.llm.model, "saved")
 
     def test_explicit_choices_survive_restart(self):
         app = self.start()
@@ -93,12 +113,8 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(restored.conversation.llm.model, "test:latest")
         self.assertTrue(restored.conversation.llm.thinking_enabled)
         self.assertFalse(restored.tts_enabled)
-        self.assertEqual(
-            restored.conversation.system_prompts[0]["content"], system_prompt("iris")
-        )
-        restored.speech_synthesizer.select_voice.assert_called_once_with(
-            PERSONAS["iris"]
-        )
+        self.assertEqual(restored.conversation.system_prompts[0]["content"], system_prompt("iris"))
+        restored.speech_synthesizer.select_voice.assert_called_once_with(PERSONAS["iris"])
         restored.wake_listener.set_persona.assert_called_once_with(PERSONAS["iris"])
         restored.wake_listener.start.assert_not_called()
         self.assertEqual(restored.audio_recorder.device, 7)
@@ -111,7 +127,7 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(app.conversation.llm.model, "temporary")
             app.remember(tts_enabled=True)
             app.stop()
-        restored = self.start()
+        restored = self.start([DEFAULT_MODEL, "another"])
         self.assertEqual(restored.conversation.llm.model, DEFAULT_MODEL)
         self.assertTrue(restored.tts_enabled)
         self.assertEqual(

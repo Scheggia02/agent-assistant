@@ -17,9 +17,7 @@ class PushToTalkTests(unittest.TestCase):
     def setUp(self):
         tk = self.enterContext(patch.dict("sys.modules", tkinter=Mock()))
         self.window = tk["tkinter"].Tk.return_value
-        self.stream = self.enterContext(
-            patch("agent_assistant.push_to_talk.sd.InputStream")
-        )
+        self.stream = self.enterContext(patch("agent_assistant.push_to_talk.sd.InputStream"))
         self.events = {}
         tk["tkinter"].Label.return_value.bind.side_effect = self.events.__setitem__
         self.received = []
@@ -39,9 +37,7 @@ class PushToTalkTests(unittest.TestCase):
             for event in events:
                 if event == "audio":
                     data = np.ones((4800, 1), dtype=np.float32)
-                    self.stream.call_args.kwargs["callback"](
-                        data, len(data), None, None
-                    )
+                    self.stream.call_args.kwargs["callback"](data, len(data), None, None)
                     data[:] = 0
                 elif event == "idle":
                     self.window.after_idle.call_args.args[0]()
@@ -75,9 +71,7 @@ class PushToTalkTests(unittest.TestCase):
 
     def test_hold_beyond_five_seconds_and_autorepeat(self):
         press, release = "<KeyPress-space>", "<KeyRelease-space>"
-        audio = self.run_events(
-            press, "audio", release, press, *(["audio"] * 59), release, "idle"
-        )
+        audio = self.run_events(press, "audio", release, press, *(["audio"] * 59), release, "idle")
         self.stream.assert_called_once()
         self.window.after_cancel.assert_called_once()
         self.stream.return_value.close.assert_called_once()
@@ -86,9 +80,7 @@ class PushToTalkTests(unittest.TestCase):
 
     def test_focus_loss_or_escape_discards_audio(self):
         for event in ("<FocusOut>", "<Escape>"):
-            self.assertEqual(
-                self.run_events("<KeyPress-space>", "audio", event).size, 0
-            )
+            self.assertEqual(self.run_events("<KeyPress-space>", "audio", event).size, 0)
         self.assertEqual(self.stream.return_value.close.call_count, 2)
 
     def test_cancellation_before_recording_does_not_open_microphone(self):
@@ -120,9 +112,7 @@ class StreamingTests(unittest.TestCase):
         self.assertEqual(
             speaker.render.call_args_list, [call("It's 3.14."), call("Second sentence")]
         )
-        self.assertEqual(
-            self.conversation.user_promps[-1]["content"], "It's 3.14. Second sentence"
-        )
+        self.assertEqual(self.conversation.history[-1]["content"], "It's 3.14. Second sentence")
 
     def test_failed_stream_does_not_commit_partial_reply(self):
         def chunks():
@@ -133,4 +123,4 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             speech = SpeechStream(Mock(), self.enterContext(ThreadPoolExecutor(1)))
             Reply(conversation=self.conversation, question="Hi", speech=speech, stop=Event()).run()
-        self.assertEqual(self.conversation.user_promps, [])
+        self.assertEqual(self.conversation.history, [])

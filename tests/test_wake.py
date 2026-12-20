@@ -6,8 +6,8 @@ import numpy as np
 from agent_assistant.application import Application
 from agent_assistant.audio import AudioRecorder
 from agent_assistant.config import PERSONAS
-from agent_assistant.main import main, run_console
-from agent_assistant.wake import FRAME_MS, SILENCE_MS, WakeListener
+from agent_assistant.main import main
+from agent_assistant.wake import FRAME_MS, MAX_SILENCE_MS, WakeListener
 
 
 class WakeTests(unittest.TestCase):
@@ -37,14 +37,14 @@ class WakeTests(unittest.TestCase):
         self.assertFalse(detector.c.any())
 
     def test_switch_restarts_active_listener_on_same_mic(self):
-        self.wake.device = 7
+        self.wake.recorder.device = 7
         old = self.wake.thread = Mock()
         old.is_alive.return_value = True
         with patch.object(self.wake, "start") as start:
             self.wake.set_persona(PERSONAS["iris"])
             old.join.assert_called_once()
             start.assert_called_once()
-        self.assertEqual(self.wake.device, 7)
+        self.assertEqual(self.wake.recorder.device, 7)
         self.assertIsNone(self.wake.detector)
         self.assertEqual(self.wake.profile.wake_phrase, "Hey Iris")
 
@@ -102,6 +102,7 @@ class WakeTests(unittest.TestCase):
     @patch("agent_assistant.wake.SpeechDetector")
     @patch("agent_assistant.wake.NameDetector")
     def test_all_profiles_use_named_wake(self, detector, vad):
+        self.wake.vad = None
         for profile in PERSONAS.values():
             self.wake.profile = profile
             self.wake._load()
@@ -126,33 +127,69 @@ class WakeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No audio"):
             next(self.wake._frames(chunks))
 
-    @patch("agent_assistant.wake.sd")
-    def test_switch_only_wake_mic(self, sd):
-        recorder = AudioRecorder(8)
-        wake = WakeListener(recorder, self.send)
-        with (
-            patch.object(wake, "start"),
-            patch("agent_assistant.main.Terminal.session") as session,
-        ):
-            session.return_value.prompt.side_effect = ["/wake 9", "/mute", "/wake", "/q"]
-            app = Application()
-            self.addCleanup(app.stop)
-            app.audio_recorder = recorder
-            app.wake_listener = wake
-            run_console(app)
-            self.assertEqual(wake.start.call_count, 2)
-        with wake._stream():
-            self.assertEqual(sd.InputStream.call_args.kwargs["device"], 9)
-        self.assertEqual(recorder.device, 8)
-        sd.check_input_settings.side_effect = ValueError("unsupported")
-        with self.assertRaises(ValueError):
-            wake.select_device(10)
-        self.assertEqual(wake.device, 9)
+    @patch("agent_assistant.application.input_devices", return_value={7: "Headset", 8: "USB"})
+    @patch("agent_assistant.application.sd.check_input_settings")
+    def test_change_input_keeps_mode_and_rejects_bad_device(self, check, devices):
+        app = Application()
+        self.addCleanup(app.stop)
+        app.audio_recorder = self.wake.recorder = AudioRecorder(8)
+        app.wake_listener = self.wake
+        self.wake.live = True
+        self.wake.thread = Mock()
+        with patch.object(self.wake, "start") as start:
+            app.microphone("Headset")
+            start.assert_called_once_with()
+            self.assertTrue(self.wake.live)
+            check.side_effect = ValueError("unsupported")
+            with self.assertRaises(ValueError):
+                app.microphone("8")
+        self.assertEqual(self.wake.mic_label, 7)
+        self.assertEqual(app.preferences.microphone, 7)
+
+    def test_live_turns_keep_preroll_and_ignore_playback(self):
+        from concurrent.futures import Future
+
+        pending = Future()
+        self.send.return_value = pending
+        silent = MAX_SILENCE_MS // FRAME_MS
+        scores = [0.0] * 25 + [0.8] * 3 + [0.0] * silent
+        self.wake.vad.predict.side_effect = scores * 2
+
+        def frames(stream):
+            yield from [self.frame] * len(scores)
+            yield from [self.frame] * 60  # Still speaking, no VAD or new submission.
+            pending.set_result(None)
+            from agent_assistant.wake import LIVE_ECHO_TAIL_MS
+
+            yield from [self.frame] * (LIVE_ECHO_TAIL_MS // FRAME_MS)
+            yield from [self.frame] * len(scores)
+
+        self.wake._frames = frames
+        self.wake.live = True
+        self.wake._live()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.wake.vad.predict.call_count, len(scores) * 2)
+        self.wake._stream.assert_called_once()
+        self.wake._cue.assert_not_called()
+        for call in self.send.call_args_list:
+            self.assertGreater(len(call.args[0]), (3 + silent) * len(self.frame[0]))
+            self.assertLess(len(call.args[0]), len(scores) * len(self.frame[0]))
+
+    def test_live_drops_partial_speech_on_mute(self):
+        def frames(stream):
+            yield self.frame
+            yield self.frame
+            self.wake.stop.set()
+
+        self.wake._frames = frames
+        self.wake.vad.predict.return_value = 1
+        self.wake._live()
+        self.send.assert_not_called()
 
     def test_one_turn_then_rearm_after_reply(self):
         self.wake._wait = Mock(side_effect=[True, False])
         self.wake._frames = Mock(return_value=[self.frame] * 30)
-        silent_frames = (SILENCE_MS + FRAME_MS - 1) // FRAME_MS
+        silent_frames = (MAX_SILENCE_MS + FRAME_MS - 1) // FRAME_MS
         self.wake.vad.predict.side_effect = [1, 1] + [0] * silent_frames
 
         def reply(audio):
@@ -216,7 +253,7 @@ class WakeTests(unittest.TestCase):
     def test_manual_pauses_wake_and_resumes_only_if_enabled(self):
         events = []
 
-        def start():
+        def start(**kwargs):
             events.append("start")
             listener.active = True
 
@@ -225,6 +262,7 @@ class WakeTests(unittest.TestCase):
             listener.active = False
 
         with (
+            patch("agent_assistant.application.OllamaClient"),
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch("agent_assistant.application.voice_window") as window,
@@ -240,7 +278,7 @@ class WakeTests(unittest.TestCase):
                 patch("agent_assistant.application.SpeechSynthesizer"),
                 patch("agent_assistant.application.Conversation") as chat,
             ):
-                main()
+                main(preferences_path=None)
             chat.return_value.ask.assert_not_called()
         self.assertEqual(
             events,

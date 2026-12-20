@@ -18,7 +18,10 @@ else:
 
 SEEDS = (42, 73)
 CONVERSATION = [
-    "I spent all afternoon debugging and finally fixed it. Chat with me casually about that in 100 words.",
+    (
+        "I spent all afternoon debugging and finally fixed it. "
+        "Chat with me casually about that in 100 words."
+    ),
     "I have an exam tomorrow and I'm tired. Help me decide what to do next in about 100 words.",
     "Explain recursion to a friend using an everyday example in about 100 words.",
 ]
@@ -136,42 +139,31 @@ def summarize(rows, models, *, custom=False):
             checks = [r["passed"] for r in results if r["category"] == category]
             scores.append(f"{category} {sum(checks)}/{len(checks)}")
         print(
-            f"\n{model}  {sum(r['passed'] is True for r in results)}/{sum(r['passed'] is not None for r in results)}"
+            f"\n{model}  {sum(r['passed'] is True for r in results)}/"
+            f"{sum(r['passed'] is not None for r in results)}"
         )
         print(" | ".join(scores))
         numeric = [
-            r
-            for r in results
-            if r["category"] in QUESTIONS and r["category"] != "instructions"
+            r for r in results if r["category"] in QUESTIONS and r["category"] != "instructions"
         ]
         final_numbers = sum(
             correct(r["category"], r["answer"].splitlines()[-1].strip(), r["expected"])
             for r in numeric
             if r["answer"] and not r["truncated"]
         )
-        print(
-            f"Correct numeric final lines (explanations allowed): {final_numbers}/{len(numeric)}"
-        )
+        print(f"Correct numeric final lines (explanations allowed): {final_numbers}/{len(numeric)}")
         rates = [
             r["tokens"] * 1e9 / r["duration_ns"]
             for r in results
-            if r["category"] == "conversation"
-            and (r["tokens"] or 0) >= 64
-            and r["duration_ns"]
+            if r["category"] == "conversation" and (r["tokens"] or 0) >= 64 and r["duration_ns"]
         ]
         if rates:
-            print(
-                f"Long replies: {median(rates):.2f} tokens/s (median of {len(rates)})"
-            )
+            print(f"Long replies: {median(rates):.2f} tokens/s (median of {len(rates)})")
         print(f"Truncated responses: {sum(r['truncated'] for r in results)}")
 
     # Match prompts by seed even when the heavy run reverses model order.
     def passed_trials(model):
-        return {
-            (r["seed"], r["prompt"])
-            for r in rows
-            if r["model"] == model and r["passed"]
-        }
+        return {(r["seed"], r["prompt"]) for r in rows if r["model"] == model and r["passed"]}
 
     baseline = passed_trials(models[0])
     for model in models[1:]:
@@ -180,7 +172,8 @@ def summarize(rows, models, *, custom=False):
         losses = len(baseline - trials)
         left, right = (models[0], model) if custom else ("Q4", "Q6")
         print(
-            f"Correct on the same trials: {right} only {wins} | {left} only {losses} | {right} net {wins - losses:+d}"
+            f"Correct on the same trials: {right} only {wins} | "
+            f"{left} only {losses} | {right} net {wins - losses:+d}"
         )
 
 
@@ -197,9 +190,7 @@ def study_report(models, light, thinking, custom, uncapped=False):
     return legacy if not report.exists() and legacy.exists() else report
 
 
-def run_study(
-    client, models, installed, options, *, light, thinking=False, custom=False
-):
+def run_study(client, models, installed, options, *, light, thinking=False, custom=False):
     uncapped = options.get("num_predict") == -1
     report = study_report(models, light, thinking, custom, uncapped)
     questions = list(cases(light=light))
@@ -221,9 +212,7 @@ def run_study(
     if report.exists():
         saved = json.loads(report.read_text(encoding="utf-8"))
         if saved["settings"] != settings:
-            print(
-                f"Settings or models changed. Rename {report} before starting a new run."
-            )
+            print(f"Settings or models changed. Rename {report} before starting a new run.")
             return 1
         rows = saved["results"]
     report.parent.mkdir(exist_ok=True)

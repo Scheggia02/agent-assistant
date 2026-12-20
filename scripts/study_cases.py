@@ -64,7 +64,10 @@ QUESTIONS = {
         ("Unbiased sample variance of 2,4,6?", 4),
         ("Mean 70, standard deviation 8. What is the z-score for 58?", -1.5),
         (
-            "Population standard deviation 12, independent sample size 36. Standard error of the mean?",
+            (
+                "Population standard deviation 12, independent "
+                "sample size 36. Standard error of the mean?"
+            ),
             2,
         ),
         (
@@ -79,28 +82,43 @@ QUESTIONS = {
         ("P(A)=0.2, P(B|A)=0.9, P(B|not A)=0.1. Find P(A|B).", "9/13"),
         ("For a one-sample t-test with 24 observations, degrees of freedom?", 23),
         (
-            "Independent events each succeed with probability 0.2. Probability of at least one success in 3 trials?",
+            (
+                "Independent events each succeed with probability 0.2. "
+                "Probability of at least one success in 3 trials?"
+            ),
             0.488,
         ),
     ],
     "reasoning": [
         (
-            "A bat and ball cost 110 cents total. The bat costs 100 cents more. Ball price in cents?",
+            (
+                "A bat and ball cost 110 cents total. The bat "
+                "costs 100 cents more. Ball price in cents?"
+            ),
             5,
         ),
         (
-            "Five identical printers make 5 pages in 5 minutes. How many minutes for 100 printers to make 100 pages?",
+            (
+                "Five identical printers make 5 pages in 5 minutes. How "
+                "many minutes for 100 printers to make 100 pages?"
+            ),
             5,
         ),
         ("I pass the runner in second place. What is my new rank as a number?", 2),
         ("A price of 120 rises 25% then falls 20%. Final price?", 120),
         (
-            "Two taps alone fill a tank in 6 and 3 hours. Hours to fill together at constant rates?",
+            (
+                "Two taps alone fill a tank in 6 and 3 hours. "
+                "Hours to fill together at constant rates?"
+            ),
             2,
         ),
         ("A clock reads 3:30. Smaller angle in degrees between the hands?", 75),
         (
-            "If today is Monday, number the weekdays Monday=1 through Sunday=7. What number is 100 days from today?",
+            (
+                "If today is Monday, number the weekdays Monday=1 through "
+                "Sunday=7. What number is 100 days from today?"
+            ),
             3,
         ),
         (
@@ -109,7 +127,10 @@ QUESTIONS = {
         ),
         ("A train 120 m long passes a 180 m platform in 15 seconds. Speed in m/s?", 20),
         (
-            "A drawer has 5 socks of each of 3 colors. Minimum draws without looking to guarantee 3 socks of one color?",
+            (
+                "A drawer has 5 socks of each of 3 colors. Minimum draws "
+                "without looking to guarantee 3 socks of one color?"
+            ),
             7,
         ),
     ],

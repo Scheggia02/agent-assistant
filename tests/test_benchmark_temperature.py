@@ -25,9 +25,7 @@ class TemperatureTests(unittest.TestCase):
         ):
             self.assertTrue(stopped.wait(2))
             raise ConnectionError
-        self.assertEqual(
-            self.temps.summary()["cpu"], {"start": 55, "avg": 72.5, "peak": 90}
-        )
+        self.assertEqual(self.temps.summary()["cpu"], {"start": 55, "avg": 72.5, "peak": 90})
         self.assertEqual(self.temps.summary()["gpu"]["peak"], 58)
 
     def test_sensor_loss_stops_server(self):
@@ -60,9 +58,7 @@ class StudyMonitorTests(unittest.TestCase):
         log = StringIO()
         with (
             patch.object(temp, "read", side_effect=[79, 80, 74, 65]),
-            patch.object(
-                monitor.done, "wait", side_effect=lambda _: monitor.sample(log)
-            ) as wait,
+            patch.object(monitor.done, "wait", side_effect=lambda _: monitor.sample(log)) as wait,
         ):
             monitor.sample(log)
             self.assertFalse(monitor.cooling)
@@ -83,9 +79,7 @@ class StudyMonitorTests(unittest.TestCase):
             with self.assertRaisesRegex(temp.ThermalStop, "90.0"), monitor.track(path):
                 self.assertTrue(monitor.done.wait(2))
         lines = path.read_text().splitlines()
-        self.assertEqual(
-            [float(line.split(",")[1]) for line in lines[1:]], [60, 80, 90]
-        )
+        self.assertEqual([float(line.split(",")[1]) for line in lines[1:]], [60, 80, 90])
 
     def test_fixed_rest_without_sensor(self):
         with patch.object(temp, "sensor", side_effect=temp.ThermalStop):

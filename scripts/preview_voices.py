@@ -1,4 +1,5 @@
 """Audition local Kokoro voices without loading Whisper or Ollama."""
+
 from argparse import ArgumentParser
 from time import sleep
 
@@ -12,11 +13,13 @@ def main():
     args = parser.parse_args()
     speaker = SpeechSynthesizer(engine="kokoro")
     lines = {
-        "tars": ("You said this would take five minutes.",
-                 "I didn't realize we were measuring time on another planet."),
+        "tars": (
+            "You said this would take five minutes.",
+            "I didn't realize we were measuring time on another planet.",
+        ),
         "iris": ("Still awake?", "Come on, let's give that brilliant brain a break."),
     }
-    for key in ([args.name] if args.name else lines):
+    for key in [args.name] if args.name else lines:
         profile = PERSONAS[key]
         print(f"{profile.name}   /persona {key}", flush=True)
         speaker.select_voice(profile)

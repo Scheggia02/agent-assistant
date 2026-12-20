@@ -1,6 +1,7 @@
 """Local English Pocket TTS. Only the setup script downloads assets."""
 
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +9,7 @@ import numpy as np
 from agent_assistant.audio_config import POCKET_THREADS
 
 
-def split_text(text, fits):
+def split_text(text: str, fits: Callable[[str], bool]) -> Iterator[str]:
     """Keep the original words, preferring a clause break near the middle."""
     if fits(text):
         yield text
@@ -17,9 +18,7 @@ def split_text(text, fits):
         raise ValueError("Pocket cannot fit a single character")
     middle = len(text) // 2
     spaces = [m.start() for m in re.finditer(r"\s+", text)]
-    clauses = [
-        i for i in spaces if text[i - 1] in ",;:.!?" and abs(i - middle) <= middle // 2
-    ]
+    clauses = [i for i in spaces if text[i - 1] in ",;:.!?" and abs(i - middle) <= middle // 2]
     cut = min(clauses or spaces, key=lambda i: abs(i - middle), default=middle)
     yield from split_text(text[:cut].rstrip(), fits)
     yield from split_text(text[cut:].lstrip(), fits)
@@ -37,14 +36,12 @@ def voice_file(directory: Path, name: str) -> Path:
         directory / "tokenizer.json",
     ):
         if not file.is_file():
-            raise FileNotFoundError(
-                f"Missing {file}. Run uv run scripts/setup_pocket.py {name}"
-            )
+            raise FileNotFoundError(f"Missing {file}. Run uv run scripts/setup_pocket.py {name}")
     return path
 
 
 class PocketEngine:
-    def __init__(self, directory, voice):
+    def __init__(self, directory: Path, voice: str) -> None:
         path = voice_file(directory, voice)
         import torch
         from pocket_tts import TTSModel
@@ -75,20 +72,19 @@ class PocketEngine:
             model.replace_characters,
         )
         return (
-            len(model.flow_lm.conditioner.tokenizer.encode(prepared.strip()))
-            <= MAX_TOKEN_PER_CHUNK
+            len(model.flow_lm.conditioner.tokenizer.encode(prepared.strip())) <= MAX_TOKEN_PER_CHUNK
         )
 
-    def parts(self, text):
+    def parts(self, text: str) -> Iterator[str]:
         return split_text(text.strip(), self._fits)
 
-    def render(self, text, speed=1.0):
+    def render(self, text: str, speed: float = 1.0) -> tuple[np.ndarray, int]:
         chunks = [self.render_part(part, speed) for part in self.parts(text)]
         if len(chunks) == 1:
             return chunks[0]
         return np.concatenate([audio for audio, _ in chunks]), self.model.sample_rate
 
-    def render_part(self, text, speed):
+    def render_part(self, text: str, speed: float) -> tuple[np.ndarray, int]:
         rate = self.model.sample_rate
         audio = self.model.generate_audio(self.state, text).detach().cpu().numpy()
         if speed != 1 and audio.size:

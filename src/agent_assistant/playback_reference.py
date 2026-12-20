@@ -16,24 +16,24 @@ MIN_CORRELATION = 0.25
 class PlaybackReference:
     """Track only the current sentence. No microphone audio is retained."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._current = None
 
-    def begin(self, samples, rate):
+    def begin(self, samples: np.ndarray, rate: int) -> None:
         self.begin_prepared(resample_speech(samples, rate), rate)
 
-    def begin_prepared(self, reference, rate):
+    def begin_prepared(self, reference: np.ndarray, rate: int) -> None:
         self.position = 0
         self._current = (reference, rate)
 
-    def end(self):
+    def end(self) -> None:
         self._current = None
 
     @property
-    def active(self):
+    def active(self) -> bool:
         return self._current is not None
 
-    def suppress(self, pcm):
+    def suppress(self, pcm: np.ndarray) -> np.ndarray:
         current = self._current
         if current is None:
             return pcm
@@ -54,10 +54,8 @@ class PlaybackReference:
             echo = window[offset : offset + len(pcm)]
             energy = float(echo @ echo)
             dot = float(matches[offset])
-            if (
-                energy < MIN_ECHO_ENERGY
-                or dot * dot
-                <= MIN_CORRELATION** 2 * energy * float(residual @ residual)
+            if energy < MIN_ECHO_ENERGY or dot * dot <= MIN_CORRELATION**2 * energy * float(
+                residual @ residual
             ):
                 break
             residual -= echo * (dot / energy)

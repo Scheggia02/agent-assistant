@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -33,11 +34,7 @@ class Reply:
         if self.stop and self.stop.is_set():
             return ""
         # Typed turns release the prompt while playback continues.
-        playback = (
-            self.speech.play(background=self.stop is None)
-            if self.speech
-            else nullcontext()
-        )
+        playback = self.speech.play(background=self.stop is None) if self.speech else nullcontext()
         try:
             with playback, Terminal.status("- Agent is thinking..."):
                 query = UserQueryData(
@@ -60,9 +57,7 @@ class Reply:
             text = text.lstrip()
             if not text:
                 return
-            Terminal.begin_reply(
-                self.assistant_name, self.conversation.llm.thinking_enabled
-            )
+            Terminal.begin_reply(self.assistant_name, self.conversation.llm.thinking_enabled)
             self._started = True
         Terminal.write(text)
 
@@ -86,7 +81,7 @@ class SpeechStream:
                 self._sentences.put(sentence.strip())
 
     @contextmanager
-    def play(self, *, background: bool):
+    def play(self, *, background: bool) -> Iterator[None]:
         task = self.worker.submit(self._synthesize)
         try:
             yield

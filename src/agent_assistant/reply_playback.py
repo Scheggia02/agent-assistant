@@ -3,16 +3,18 @@
 from collections import deque
 from threading import Event
 
+import numpy as np
 import sounddevice as sd
 
 from agent_assistant.audio import resample_speech
+from agent_assistant.playback_reference import PlaybackReference
 
 LOOKAHEAD_SENTENCES = 1
 PLAYBACK_POLL_SECONDS = 0.01
 
 
 class ReplyPlayback:
-    def __init__(self, reference, stop):
+    def __init__(self, reference: PlaybackReference, stop: Event) -> None:
         self.reference = reference
         self.stop = stop
         self.queue = deque()
@@ -22,14 +24,14 @@ class ReplyPlayback:
         self.position = 0
         self.rate = None
 
-    def ready(self):
+    def ready(self) -> bool:
         """Limit rendering to the playing sentence plus one ahead."""
         while len(self.queue) > LOOKAHEAD_SENTENCES:
             if self.finished.is_set() or self.stop.wait(PLAYBACK_POLL_SECONDS):
                 return False
         return not self.stop.is_set() and not self.finished.is_set()
 
-    def enqueue(self, samples, rate):
+    def enqueue(self, samples: np.ndarray, rate: int) -> None:
         if self.stop.is_set() or not samples.size:
             return
         if self.rate is not None and rate != self.rate:
@@ -64,12 +66,13 @@ class ReplyPlayback:
             raise sd.CallbackAbort
         if not self.queue and not self.draining:
             self.reference.end()
-            
+
         offset = 0
         # Fill across boundaries even when the next sentence starts mid-block.
         while offset < frames and self.queue:
             samples, reference = self.queue[0]
             if self.position == 0:
+                assert self.rate is not None  # Set before the first block is queued.
                 self.reference.begin_prepared(reference, self.rate)
             chunk = samples[self.position : self.position + frames - offset]
             out[offset : offset + len(chunk), 0] = chunk
@@ -82,7 +85,7 @@ class ReplyPlayback:
         if self.draining and not self.queue:
             raise sd.CallbackStop
 
-    def close(self):
+    def close(self) -> None:
         if self.stream is None:
             return
         try:
