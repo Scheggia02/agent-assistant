@@ -21,6 +21,7 @@ class PocketTests(unittest.TestCase):
             self.assertIs(play.call_args.args[0], x)
             app = Application()
             app.speech_synthesizer = speaker
+            app.speech_synthesizer.effect = "C"
             speaker.speak("Again")
             engine.assert_called_once()
             self.assertFalse(np.array_equal(play.call_args.args[0], x))
