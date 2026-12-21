@@ -13,6 +13,7 @@ class InputType(Enum):
     TTS = auto()
     THINKING = auto()
     MODEL = auto()
+    TOOLS = auto()
     PROMPT = auto()
     HELP = auto()
 
@@ -36,6 +37,7 @@ _COMMANDS = {
     "/think": InputType.THINKING,
     "/thinking": InputType.THINKING,
     "/model": InputType.MODEL,
+    "/tools": InputType.TOOLS,
     "/help": InputType.HELP,
     "/h": InputType.HELP,
 }

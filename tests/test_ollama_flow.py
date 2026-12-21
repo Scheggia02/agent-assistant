@@ -88,7 +88,7 @@ class OllamaFlowTests(unittest.TestCase):
     def test_shared_rules_with_only_the_selected_style(self):
         for key, persona in config.PERSONAS.items():
             prompt = config.system_prompt(key)
-            self.assertEqual(prompt.count(config.SHARED_PROMPT), 1)
+            self.assertEqual(prompt.count(config.SYSTEM_PROMPT), 1)
             self.assertIn(persona.style, prompt)
             for other in config.PERSONAS.values():
                 if other != persona:

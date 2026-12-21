@@ -1,6 +1,7 @@
 import sys
 from collections.abc import Callable, Iterator
 from threading import Event
+from typing import Any
 
 from httpx import ReadTimeout
 from ollama import ChatResponse, Client
@@ -12,11 +13,15 @@ from agent_assistant.config import (
     model_options,
 )
 from agent_assistant.llm import check_cancelled
+from agent_assistant.tools import TOOLS_SCHEMA
 
 
 def model_key(name: str) -> str:
     """Ollama accepts both the bare name and its explicit latest tag."""
     return name.removesuffix(":latest")
+
+
+_TOKEN_LIMIT_ERROR = "length"
 
 
 class OllamaClient:
@@ -94,11 +99,11 @@ class OllamaClient:
 
     def chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         on_text: Callable[[str], None] | None = None,
         stop: Event | None = None,
-    ) -> str:
+    ) -> dict[str, Any]:
         check_cancelled(stop)
 
         if not self.model:
@@ -117,46 +122,76 @@ class OllamaClient:
 
     def _request_reply(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         on_text: Callable[[str], None] | None,
         stop: Event | None,
-    ) -> str:
+    ) -> dict[str, Any]:
         response: Iterator[ChatResponse] | ChatResponse = self.client.chat(
             model=self.model,
             messages=messages,
-            think=self.thinking_enabled if self.supports_thinking else None,
             keep_alive=OLLAMA_KEEP_ALIVE_TIME,
-            options=model_options(self.model, self.thinking_enabled),
+            tools=TOOLS_SCHEMA,
+            think=self.thinking_enabled if self.supports_thinking else None,
             stream=on_text is not None,
+            options=model_options(self.model, self.thinking_enabled),
         )
         chunks = [response] if isinstance(response, ChatResponse) else response
-        parts: list[str] = []
+
+        thinking = ""
+        content = ""
+        tool_calls = []
         reason = None
-        try:
-            for chunk in chunks:
-                check_cancelled(stop)
 
-                reason = chunk.done_reason
-                if text := chunk.message.content:
-                    parts.append(text)
-                    if on_text:
-                        on_text(text)
-                        check_cancelled(stop)
+        # accumulate the partial fields
+        for chunk in chunks:
+            check_cancelled(stop)
+            reason = chunk.done_reason
 
-        finally:
-            if close := getattr(response, "close", None):
-                close()
+            # Thinking Message
+            if chunk.message.thinking:
+                thinking += chunk.message.thinking
+
+            # Content Message
+            if content_text := chunk.message.content:
+                content += content_text
+                if on_text:
+                    on_text(content_text)
+                    check_cancelled(stop)
+
+            # Tool Call
+            if chunk.message.tool_calls:
+                tool_calls.extend(chunk.message.tool_calls)
 
         check_cancelled(stop)
 
-        answer = "".join(parts).strip()
-        if not answer:
-            raise ValueError(f"Ollama returned an empty reply for {self.model}.")
-
-        if reason == "length":
+        if reason == _TOKEN_LIMIT_ERROR:
             print(
                 "\nOllama reached its token limit. Ask to continue or shorten the prompt.",
                 file=sys.stderr,
             )
 
-        return answer
+        assistant_message = {
+            "role": "assistant",
+            "content": content,
+        }
+
+        if thinking:
+            assistant_message["thinking"] = thinking
+
+        if tool_calls:
+
+            def _dump_model(obj):
+                if hasattr(obj, "model_dump"):
+                    return obj.model_dump(exclude_none=True)
+                if hasattr(obj, "dict"):
+                    return obj.dict(exclude_none=True)
+                return obj
+
+            assistant_message["tool_calls"] = [_dump_model(call) for call in tool_calls]
+
+        return {
+            "thinking": thinking,
+            "content": content,
+            "tool_calls": tool_calls,
+            "assistant_message": assistant_message,
+        }

@@ -14,8 +14,9 @@ from agent_assistant.audio.recorder import Recording
 from agent_assistant.config import OLLAMA_HOST, PERSONAS
 from agent_assistant.interfaces.input_resolver import InputType, resolve_input
 from agent_assistant.interfaces.output import Output
-from agent_assistant.interfaces.terminal import Terminal
+from agent_assistant.interfaces.terminal import _BOLD, Terminal
 from agent_assistant.preferences import PREFERENCES_PATH
+from agent_assistant.tools import TOOLS_SCHEMA
 
 _MODEL_ERRORS = (ConnectionError, HTTPError, RequestError, ResponseError, ValueError)
 
@@ -122,6 +123,12 @@ def run_console(app: Application) -> None:
             case InputType.MODEL:
                 _pick_llm_model(app, arg)
 
+            case InputType.TOOLS:
+                print("Available Model Tools:")
+                for tool in TOOLS_SCHEMA:
+                    func = tool["function"]
+                    print(f"- {Terminal.style_text(func['name'], _BOLD)}: {func['description']}\n")
+
             case InputType.PROMPT:
                 try:
                     app.submit_text(arg, background_audio=True).result()
@@ -132,7 +139,7 @@ def run_console(app: Application) -> None:
             case InputType.HELP:
                 model = app.conversation.llm.model or "none selected"
                 print(f"Ollama model: {model} | Host: {OLLAMA_HOST}")
-                print(_HELP)
+                print(_highlight_commands(_HELP))
 
 
 _HELP = """- /mic to list inputs, /mic <id or name> to select one.
@@ -143,6 +150,7 @@ _HELP = """- /mic to list inputs, /mic <id or name> to select one.
 - /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.
 - /think [on|off] for thinking mode.
 - /model [model_name] to list installed models or switch models.
+- /tools to list the available model tools connected.
 - /persona to choose a personality.
 - /reset to clear chat.
 - /quit to exit."""
@@ -217,6 +225,18 @@ def _pick_llm_model(app: Application, name: str) -> None:
     for model in models:
         marker = "*" if llm.is_current_model(model) else " "
         print(f"{marker} /model {model}")
+
+
+def _highlight_commands(content: str, command_start_symbol: str = "/") -> str:
+    return_str = content
+    command_start_idx: int | None = None
+    for i, char in enumerate(content):
+        if char == "/":
+            command_start_idx = i
+        if command_start_idx is not None and char == " ":
+            command_str = content[command_start_idx:i]
+            return_str = return_str.replace(command_str, Terminal.style_text(command_str, _BOLD))
+    return return_str
 
 
 if __name__ == "__main__":
