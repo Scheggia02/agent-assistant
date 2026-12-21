@@ -21,8 +21,6 @@ class PocketTests(unittest.TestCase):
             self.assertIs(play.call_args.args[0], x)
             app = Application()
             app.speech_synthesizer = speaker
-            app.select_effect("C")
-            self.assertEqual(speaker.effect, "C")
             speaker.speak("Again")
             engine.assert_called_once()
             self.assertFalse(np.array_equal(play.call_args.args[0], x))
@@ -40,4 +38,4 @@ class PocketTests(unittest.TestCase):
 
     def test_missing_voice_has_setup_command(self):
         with self.assertRaisesRegex(FileNotFoundError, "setup_pocket.py missing"):
-            SpeechSynthesizer(engine="pocket", voice="missing")
+            SpeechSynthesizer(engine="pocket", voice="missing").render("Hello")

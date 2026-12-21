@@ -27,32 +27,33 @@ class PersonaTests(unittest.TestCase):
         ):
             session.return_value.prompt.side_effect = [*commands, "/q"]
             app = Application()
+            self.addCleanup(app.stop)
             app.conversation = self.chat
             app.wake_listener = self.wake
             app.interrupt = self.interrupt
             app.speech_synthesizer = self.speaker
             run_console(app)
+
         return output.getvalue()
 
     def test_list_and_invalid_choices_do_not_change_models(self):
         output = self.commands("/persona", "/persona unknown")
         for key in PERSONAS:
             self.assertIn(f"/persona {key}", output)
+
         self.llm.chat.assert_not_called()
         self.speaker.select_voice.assert_not_called()
         self.interrupt.assert_not_called()
 
     def test_switch_preserves_history_and_reset_preserves_persona(self):
         self.commands("remember this", "/persona TARS", "next", "/persona iris", "/reset")
-        messages = self.llm.chat.call_args.args[0].messages
+        messages = self.llm.chat.call_args.args[0]
         self.assertEqual(messages[0]["content"], system_prompt("tars"))
         self.assertEqual([m["content"] for m in messages[1:]], ["remember this", "Done", "next"])
-        self.assertEqual(
-            self.chat.system_prompts, [{"role": "system", "content": system_prompt("iris")}]
-        )
+        self.assertEqual(self.chat.system_prompt, system_prompt("iris"))
         self.assertEqual(self.chat.history, [])
         self.speaker.select_voice.assert_called_with(PERSONAS["iris"])
-        self.assertEqual(self.interrupt.call_count, 2)
+        self.assertEqual(self.interrupt.call_count, 5)  # Two prompts, two switches and reset.
 
     def test_wake_phrase_follows_each_selection(self):
         for key in ("tars", "iris", "jarvis"):
@@ -61,6 +62,7 @@ class PersonaTests(unittest.TestCase):
                 profile.wake_tokens.replace(" ", "").replace("▁", " ").strip(),
                 profile.wake_phrase.upper(),
             )
+
         output = self.commands("/persona tars", "/persona iris", "/persona jarvis")
         self.assertEqual(
             [c.args[0].wake_phrase for c in self.wake.set_persona.call_args_list],
@@ -70,8 +72,9 @@ class PersonaTests(unittest.TestCase):
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_blends_cache_styles_and_restore_original(self, exists):
-        with patch("agent_assistant.speech.synthesizer.Kokoro"):
+        with patch("kokoro_onnx.Kokoro"):
             speaker = SpeechSynthesizer(engine="kokoro")
+
         speaker.model = model = Mock()
         model.get_voice_style.side_effect = lambda name: np.ones(3, dtype=np.float32)
         speaker.select_voice(PERSONAS["iris"])
@@ -95,12 +98,12 @@ class PersonaTests(unittest.TestCase):
         self.speaker.select_voice.side_effect = FileNotFoundError("missing voice")
         self.assertIn("Keeping Jarvis", self.commands("/persona iris"))
         self.wake.set_persona.assert_not_called()
-        self.assertEqual(self.chat.system_prompts[0]["content"], SYSTEM_PROMPT)
+        self.assertEqual(self.chat.system_prompt, SYSTEM_PROMPT)
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_voice_changes_reuse_kokoro_and_echo_reference(self, exists):
         self.enterContext(patch("agent_assistant.speech.synthesizer.PocketEngine"))
-        self.enterContext(patch("agent_assistant.speech.synthesizer.Kokoro"))
+        self.enterContext(patch("kokoro_onnx.Kokoro"))
         speaker = SpeechSynthesizer(engine="pocket")
         reference = speaker.playback
         speaker.select_voice(PERSONAS["tars"])

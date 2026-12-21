@@ -45,4 +45,5 @@ def resolve_input(text: str) -> tuple[InputType, str]:
     parts = text.split(maxsplit=1)
     if parts and parts[0].lower() in _COMMANDS:
         return _COMMANDS[parts[0].lower()], parts[1].strip() if len(parts) > 1 else ""
+
     return InputType.PROMPT, text

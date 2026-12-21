@@ -46,11 +46,11 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(reply.strip(), expected)
 
     def test_streams_before_return_without_repeating_answer(self):
-        def generate(query):
+        def generate(messages, *, on_text, stop):
             self.assertIn("Agent is thinking...", self.visible_text())
-            query.on_text_event("Hi")
+            on_text("Hi")
             self.assert_reply("Hi")
-            query.on_text_event(" there.")
+            on_text(" there.")
             return "Hi there."
 
         self.chat.llm.chat.side_effect = generate
@@ -66,6 +66,7 @@ class TerminalTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt), Terminal.status(message):
                 self.assertTrue(self.output.getvalue().endswith(message + "\033[0m"))
                 raise KeyboardInterrupt
+
             self.assertTrue(self.output.getvalue().endswith("\r\033[2K"))
 
     def test_redirected_output_and_single_response(self):
@@ -73,6 +74,7 @@ class TerminalTests(unittest.TestCase):
         self.chat.llm.chat.return_value = "Hi."
         with Terminal.status("Transcribing..."):
             pass
+
         Reply(conversation=self.chat, question="Hey").run()
         self.assertNotIn("\033", self.output.getvalue())
         self.assertNotIn("thinking", self.output.getvalue())

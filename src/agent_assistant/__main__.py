@@ -17,7 +17,7 @@ def main() -> None:
     from agent_assistant.interfaces.cli import main as launch
     from agent_assistant.interfaces.terminal import Terminal
 
-    if not (args.overlay or args.gui): #CLI MODE
+    if not (args.overlay or args.gui):  # CLI MODE
         launch(output=Terminal(sounds=True))
         return
 
@@ -30,6 +30,7 @@ def main() -> None:
     output = DesktopOutput()
     desktop = Desktop(output, compact=args.overlay)
     launch(run=desktop.run, output=output)
+
 
 if __name__ == "__main__":
     main()

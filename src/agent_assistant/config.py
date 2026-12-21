@@ -17,8 +17,7 @@ DEFAULT_MODEL = QWEN_9B
 DEFAULT_PERSONA = "jarvis"
 DEFAULT_THINKING = False
 DEFAULT_TTS_ENABLED = False
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
-OLLAMA_KEEP_ALIVE = "5m"
+OLLAMA_KEEP_ALIVE_TIME = "5m"
 OLLAMA_TIMEOUT_SECONDS = 120  # Maximum idle time between network reads.
 OLLAMA_OPTIONS = {"num_ctx": 4096, "num_thread": CPU_THREADS}
 REPLY_RESERVE_TOKENS = 2048
@@ -82,8 +81,10 @@ def model_options(model: str, thinking: bool = False) -> dict[str, int | float]:
             "presence_penalty": 1.5,
             "repeat_penalty": 1.0,
         }
+
     if tag not in MODEL_OVERRIDES:
         tag = f"{tag}:latest"
+
     return {**OLLAMA_OPTIONS, **MODEL_OVERRIDES.get(tag, {})}
 
 
@@ -109,10 +110,8 @@ praise, routine offers of help, emojis and Markdown unless formatting helps
 with a request. Give detailed answers room when needed.
 
 Be honest about uncertainty and mistakes. Never invent memories, personal
-experiences or actions. Use the calculator for arithmetic and local_time
-for the current date or time when these tools are available. Request one
-tool without a preamble. Never guess the current time. You can't access
-files or run commands. Mention limits only when relevant.
+experiences or actions. You can't access files, devices or live data, run
+commands or work in the background. Mention limits only when relevant.
 """.strip()
 
 

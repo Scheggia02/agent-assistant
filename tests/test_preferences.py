@@ -23,6 +23,7 @@ class PreferenceTests(unittest.TestCase):
         for content in ("{", "[]"):
             self.path.write_text(content)
             self.assertEqual(Preferences.load(self.path), Preferences())
+
         self.path.write_text(
             '{"model": [], "thinking": "off", "persona": "unknown", '
             '"microphone": true, "wake_microphone": 0, "tts_enabled": false}'
@@ -38,19 +39,20 @@ class PreferenceTests(unittest.TestCase):
         self.addCleanup(app.stop)
         with patch.object(Path, "replace", side_effect=PermissionError):
             app.remember(thinking=False)
+
         self.assertFalse(app.preferences.thinking)
         self.assertTrue(Preferences.load(self.path).thinking)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def start(self, models=("test:latest",)):
         for name in (
-            "DefaultAudioRecorder",
             "SpeechRecognizer",
             "SpeechSynthesizer",
             "WakeListener",
             "sd.check_input_settings",
         ):
             self.enterContext(patch(f"agent_assistant.application.{name}"))
+
         self.enterContext(patch("agent_assistant.application.whisper_backend", return_value="CPU"))
         self.enterContext(patch("agent_assistant.interfaces.cli._talk"))
         client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client")).return_value
@@ -89,7 +91,49 @@ class PreferenceTests(unittest.TestCase):
     def test_saved_choice_wins_over_installed_default(self):
         Preferences(model="saved").save(self.path)
         app = self.start([DEFAULT_MODEL, "saved:latest"])
-        self.assertEqual(app.conversation.llm.model, "saved")
+        self.assertEqual(app.conversation.llm.model, "saved:latest")
+
+    def test_aliases_share_one_selection_and_save_the_installed_tag(self):
+        app = self.start(["local", "local:latest"])
+        self.assertEqual(app.models, ["local:latest"])
+        app.change_selection(model="local").result(2)
+        self.assertEqual(Preferences.load(self.path).model, "local:latest")
+        app.conversation.llm.client.show.assert_called_once_with("local:latest")
+
+    def test_override_uses_show_even_if_listing_fails(self):
+        app = Application(self.path)
+        self.addCleanup(app.stop)
+        with (
+            patch.dict(os.environ, OLLAMA_MODEL="manual"),
+            patch("agent_assistant.llm.ollama_client.Client") as factory,
+        ):
+            client = factory.return_value
+            client.list.side_effect = ConnectionError("discovery unavailable")
+            client.show.return_value.capabilities = ["completion"]
+            app.start()
+
+        client.show.assert_called_once_with("manual")
+        self.assertEqual(app.conversation.llm.model, "manual")
+        self.assertFalse(self.path.exists())
+
+    def test_invalid_override_never_silently_substitutes_a_different_model(self):
+        with patch.dict(os.environ, OLLAMA_MODEL="remote:cloud"):
+            app = self.start([DEFAULT_MODEL])
+
+        self.assertEqual(app.conversation.llm.model, "")
+        app.conversation.llm.client.chat.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_rejected_switch_preserves_selection_and_preferences(self):
+        app = self.start([DEFAULT_MODEL, "embed"])
+        app.change_selection(model=DEFAULT_MODEL).result(2)
+        llm = app.conversation.llm
+        llm.client.show.return_value.capabilities = ["embedding"]
+        with self.assertRaises(ValueError):
+            app.change_selection(model="embed").result(2)
+
+        self.assertEqual(llm.model, DEFAULT_MODEL)
+        self.assertEqual(Preferences.load(self.path).model, DEFAULT_MODEL)
 
     def test_explicit_choices_survive_restart(self):
         app = self.start()
@@ -107,16 +151,19 @@ class PreferenceTests(unittest.TestCase):
                 "/q",
             ]
             run_console(app)
+
         self.assertTrue(app.tts_enabled)
         app.stop()
         restored = self.start()
         self.assertEqual(restored.conversation.llm.model, "test:latest")
         self.assertTrue(restored.conversation.llm.thinking_enabled)
         self.assertFalse(restored.tts_enabled)
-        self.assertEqual(restored.conversation.system_prompts[0]["content"], system_prompt("iris"))
+        self.assertEqual(restored.conversation.system_prompt, system_prompt("iris"))
         restored.speech_synthesizer.select_voice.assert_called_once_with(PERSONAS["iris"])
         restored.wake_listener.set_persona.assert_called_once_with(PERSONAS["iris"])
         restored.wake_listener.start.assert_not_called()
+        self.assertIsNone(restored.audio_recorder.device)
+        restored.prepare_microphone()
         self.assertEqual(restored.audio_recorder.device, 7)
         self.assertEqual(restored.preferences.microphone_name, "USB microphone")
 
@@ -127,6 +174,7 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(app.conversation.llm.model, "temporary")
             app.remember(tts_enabled=True)
             app.stop()
+
         restored = self.start([DEFAULT_MODEL, "another"])
         self.assertEqual(restored.conversation.llm.model, DEFAULT_MODEL)
         self.assertTrue(restored.tts_enabled)

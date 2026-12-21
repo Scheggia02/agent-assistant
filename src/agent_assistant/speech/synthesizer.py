@@ -1,11 +1,12 @@
+from __future__ import annotations
+
 from collections.abc import Iterator
 from pathlib import Path
 from threading import Event
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import sounddevice as sd
-from kokoro_onnx import Kokoro
 
 from agent_assistant.audio.config import MODEL_ROOT
 from agent_assistant.audio.playback import ReplyPlayback
@@ -15,6 +16,9 @@ from agent_assistant.personas.jarvis import TTS_EFFECT
 from agent_assistant.speech.effects import EFFECTS, apply_effect
 from agent_assistant.speech.pocket import PocketEngine
 from agent_assistant.speech.text import speech_text
+
+if TYPE_CHECKING:
+    from kokoro_onnx import Kokoro
 
 MIN_SPEED = 0.5
 MAX_SPEED = 2.0
@@ -30,17 +34,19 @@ SHORT_REPLY_SLOWDOWN = 0.04
 def _load_engine(directory: Path, engine: str, voice: str) -> PocketEngine | Kokoro:
     if engine == "pocket":
         return PocketEngine(directory, voice)
-    if engine != "kokoro":
-        raise ValueError("TTS_ENGINE must be pocket or kokoro")
+
+    from kokoro_onnx import Kokoro
+
     model, voices = (directory / name for name in KOKORO_FILES)
     for path in (model, voices):
         if not path.is_file():
             raise FileNotFoundError(f"Missing {path}. See README.md.")
+
     return Kokoro(str(model), str(voices))
 
 
 class SpeechSynthesizer:
-    """Load the selected engine at startup and keep it warm across turns."""
+    """Load the engine on the first speakable sentence and reuse it across turns."""
 
     def __init__(
         self,
@@ -53,28 +59,44 @@ class SpeechSynthesizer:
     ) -> None:
         if not MIN_SPEED <= speed <= MAX_SPEED:
             raise ValueError(f"TTS_SPEED must be between {MIN_SPEED} and {MAX_SPEED}")
+
+        if engine not in ("pocket", "kokoro"):
+            raise ValueError("TTS_ENGINE must be pocket or kokoro")
+
         self.engine = engine
         if effect not in EFFECTS:
             raise ValueError("TTS_EFFECT must be A, B, C, D or E")
+
         self.effect = effect
         if voice is None:
             voice = TTS_VOICE if engine == TTS_ENGINE else ""
+
         self.voice = voice
         self.speed = speed
         self.model_dir = model_dir or MODEL_ROOT / engine
-        self.model = _load_engine(self.model_dir, engine, voice)
+        self.model: PocketEngine | Kokoro | None = None
 
         self.playback = PlaybackReference()
         self._blend = ()
         self._style = None
 
+    def _get_model(self) -> PocketEngine | Kokoro:
+        """The speech worker serializes loading, rendering and voice changes."""
+        if self.model is None:
+            self.model = _load_engine(self.model_dir, self.engine, self.voice)
+
+        return self.model
+
     def select_voice(self, profile: Persona) -> None:
         """Keep the live echo reference and reuse Kokoro across voice changes."""
         directory = MODEL_ROOT / profile.engine
         voice_changed = self.voice != profile.voice and profile.engine != "kokoro"
-        if self.engine != profile.engine or self.model_dir != directory or voice_changed:
+        if self.model is not None and (
+            self.engine != profile.engine or self.model_dir != directory or voice_changed
+        ):
             # Only replace the current engine after a successful load.
             self.model = _load_engine(directory, profile.engine, profile.voice)
+
         self._blend = profile.blend
         self._style = None
         self.model_dir = directory
@@ -96,9 +118,11 @@ class SpeechSynthesizer:
         """Play a standalone utterance, e.g. a voice preview."""
         if stop is not None and stop.is_set():
             return
+
         audio = self.render(text)
         if audio is None or not audio[0].size:
             return
+
         samples, rate = audio
         if stop is None:
             sd.play(samples, samplerate=rate, blocking=True)
@@ -113,17 +137,18 @@ class SpeechSynthesizer:
         text = speech_text(sentence)
         if not text:
             return
-        model = cast(PocketEngine, self.model)
+
+        model = cast(PocketEngine, self._get_model())
         for part in model.parts(text):
             samples, rate = model.render_part(part, self.speed)
             yield apply_effect(samples, rate, self.effect), rate
 
     def _pocket(self, text):
-        samples, rate = cast(PocketEngine, self.model).render(text, self.speed)
+        samples, rate = cast(PocketEngine, self._get_model()).render(text, self.speed)
         return apply_effect(samples, rate, self.effect), rate
 
     def _kokoro(self, text: str):
-        model = cast(Kokoro, self.model)
+        model = cast("Kokoro", self._get_model())
         voice = self.voice or KOKORO_VOICE
         lang = "en-us" if voice.startswith("a") else "en-gb"
         speed = self.speed
@@ -132,6 +157,7 @@ class SpeechSynthesizer:
                 self._style = np.asarray(
                     sum(model.get_voice_style(name) * weight for name, weight in self._blend)
                 )
+
             voice = self._style
             # Light pacing changes per streamed sentence, without spoken tags.
             if text.endswith("?"):
@@ -140,4 +166,5 @@ class SpeechSynthesizer:
                 speed += EXCLAMATION_SPEEDUP
             elif len(text.split()) <= SHORT_REPLY_WORDS:
                 speed -= SHORT_REPLY_SLOWDOWN
+
         return model.create(text, voice=voice, lang=lang, speed=speed)

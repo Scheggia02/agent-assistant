@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 from ollama import ChatResponse
 
 from agent_assistant.config import OLLAMA_OPTIONS
-from agent_assistant.llm.conversation import Conversation, UserQueryData
-from agent_assistant.llm.ollama_client import LlmQueryData, OllamaClient
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.llm.ollama_client import OllamaClient
 from agent_assistant.llm.reply import Reply, SpeechStream
 from agent_assistant.speech.pocket import split_text
 
@@ -18,17 +18,18 @@ class LongReplyTests(unittest.TestCase):
         llm = Mock()
         conversation = Conversation(llm, "persona")
         llm.chat.return_value = "old " * OLLAMA_OPTIONS["num_ctx"]
-        conversation.ask(UserQueryData("old question"))
+        conversation.ask("old question")
         llm.chat.return_value = "recent answer"
-        conversation.ask(UserQueryData("recent question"))
+        conversation.ask("recent question")
         history = conversation.history.copy()
         llm.chat.side_effect = [ConnectionError(), "OK"]
         with self.assertRaises(ConnectionError):
-            conversation.ask(UserQueryData("retry"))
+            conversation.ask("retry")
+
         self.assertEqual(conversation.history, history)
-        conversation.ask(UserQueryData("retry"))
+        conversation.ask("retry")
         self.assertEqual(
-            [m["content"] for m in llm.chat.call_args.args[0].messages],
+            [m["content"] for m in llm.chat.call_args.args[0]],
             ["persona", "recent question", "recent answer", "retry"],
         )
         self.assertEqual(
@@ -49,7 +50,8 @@ class LongReplyTests(unittest.TestCase):
         ):
             client.return_value.chat.return_value = iter([response])
             client.return_value.show.return_value.capabilities = ["completion"]
-            OllamaClient("test").chat(LlmQueryData([], chunks.append))
+            OllamaClient("test").chat([], on_text=chunks.append)
+
         self.assertEqual(chunks, ["partial"])
         self.assertIn("token limit", errors.getvalue())
 
@@ -77,4 +79,5 @@ class LongReplyTests(unittest.TestCase):
         with patch("sys.stdout", new_callable=StringIO):
             speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)))
             Reply(conversation=chat, question="Hi", speech=speech, stop=Event()).run()
+
         self.assertEqual(output.enqueue.call_count, 2)

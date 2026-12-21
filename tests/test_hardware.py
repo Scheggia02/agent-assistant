@@ -22,14 +22,16 @@ class HardwareTests(unittest.TestCase):
             patch.object(ct, "get_supported_compute_types", return_value={"float16"}),
             patch("ctypes.WinDLL", create=True) as load,
             patch("agent_assistant.application.OllamaClient"),
-            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.AudioRecorder"),
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer"),
-            patch("agent_assistant.interfaces.cli.run_console"),
+            patch("agent_assistant.interfaces.cli.run_console") as console,
             patch("agent_assistant.interfaces.cli.signal.SIGHUP", None, create=True),
         ):
             hardware.prepare_runtime()
             main(preferences_path=None)
+            _ = console.call_args.args[0].speech_recognizer
+
         launch.assert_not_called()
         setup.assert_called_once()
         load.assert_called_once_with("cublas64_12.dll")
@@ -43,6 +45,7 @@ class HardwareTests(unittest.TestCase):
     def test_missing_fp16_or_driver_uses_cpu(self, count):
         with patch.object(ct, "get_supported_compute_types", return_value={"float32"}):
             self.assertEqual(hardware.whisper_backend(), "CPU")
+
         count.side_effect = RuntimeError("no driver")
         self.assertEqual(hardware.whisper_backend(), "CPU")
 

@@ -18,20 +18,28 @@ Choose **Wake word** to listen for the active persona's phrase, or **Live
 conversation** for automatic turn taking. **Mute microphone** stops hands-free
 input. The hold button temporarily pauses and restores the current listener.
 
-The label shows what is happening. Blue bars track microphone audio during
-recording, green bars track speech playback, and violet animation indicates
-transcription or thinking. Amber marks tool use. Open chat for error details.
-Only levels reach the waveform. The pill never displays the transcript.
+In the expanded pill, the left side shows the current state and audio
+levels. The right side follows the current turn.
+
+| State | What you see |
+| --- | --- |
+| Thinking | A short preview of the typed question or final Whisper transcript. |
+| Speaking | The opening words of the answer. |
+| Done | A brief answer preview. Click it to open the full chat. |
+| Error | An explanation of what went wrong. |
+
+While a regular answer streams, the preview shows its latest words.
+After the turn, the preview lasts three seconds with speech enabled or
+eight seconds with speech off. Stop or start another request to clear it.
+The pill expands automatically during a turn and shrinks after the preview.
 
 **Open chat** and **Open overlay** switch views in the same process, including
 during a reply. The chat continues receiving streamed text while hidden.
 Opening the overlay enables speech for the session. Use **Speak replies**
 in chat to change your saved preference.
 
-The application saves the position on switching back to chat or quitting
-where the desktop supports coordinates. On native Wayland the compositor
-controls placement and stacking. Use a compositor window rule for persistent
-placement if available. Saved coordinates outside all connected screens are ignored.
+Drag the pill to move it for this session. The app does not save its size or
+position. On native Wayland the compositor controls placement and stacking.
 
 ## Using the CLI without watching the screen
 
@@ -48,41 +56,47 @@ input during replies. A falling pair confirms `/mute`.
 
 ## Follow a request through the code
 
-1. [Entry point](../src/agent_assistant/__main__.py) selects the view. Only
-   desktop launches import PySide6. The Radeon launcher
-   forwards the mode when restarting Python.
-2. [Application](../src/agent_assistant/application.py) loads preferences and
-   validates the model. One worker serializes desktop and voice requests and
-   a separate worker renders speech. [Recording](../src/agent_assistant/audio/recorder.py)
-   copies microphone frames before the audio callback reuses the buffer.
-3. [Conversation](../src/agent_assistant/llm/conversation.py) receives typed text
-   or Whisper's transcript. It reserves space for the reply and tool definitions
-   and keeps recent, complete pairs. Direct commands bypass inference.
-4. [OllamaClient](../src/agent_assistant/llm/ollama_client.py) sends supported
-   options and collects native calls while streaming text. Cancellation is checked
-   before inference, on every chunk, before tool execution and before committing
-   history. A blocked network read may still need to return or time out.
-5. [Tools](../src/agent_assistant/tools/) validate a single read-only operation.
-   The calculator walks an allowlisted syntax tree using exact fractions.
-   The local clock reads the system timezone. The result goes straight to the
-   user, avoiding a second generation and preserving the computed number.
-6. [Reply](../src/agent_assistant/llm/reply.py) sends text to the active
-   [output](../src/agent_assistant/interfaces/output.py) and complete sentences
-   to optional speech synthesis. The [desktop](../src/agent_assistant/interfaces/desktop.py)
-   polls a queue so only the Qt thread updates widgets. The
-   [overlay](../src/agent_assistant/interfaces/overlay.py) samples the latest
-   recording and the existing echo reference. The [chat](../src/agent_assistant/interfaces/chat.py)
-   accepts plain text and holds the visible transcript.
+1. [The launcher](../src/agent_assistant/__main__.py) selects the interface.
+   Only desktop launches import PySide6. [Application.start](../src/agent_assistant/application.py)
+   restores preferences and checks the [model selection order](MODELS.md).
+2. The CLI and chat call `submit_text`. Manual capture, wake and live modes
+   call `submit_voice`. Both go through `_submit`, which cancels the last
+   turn and queues the new one with its own stop event.
+3. For voice, `_voice_turn` calls `_transcribe`. The first recording loads
+   [Whisper](../src/agent_assistant/speech/recognizer.py). A nonempty
+   transcript joins typed input at `_reply`.
+4. [Reply.run](../src/agent_assistant/llm/reply.py) calls
+   [Conversation.ask](../src/agent_assistant/llm/conversation.py).
+   `_build_messages` keeps the persona prompt, recent complete exchanges
+   that fit the context budget, and the current question.
+5. [OllamaClient.chat](../src/agent_assistant/llm/ollama_client.py) streams
+   chunks through `on_text` to `Reply.receive`. The terminal prints them.
+   The [desktop](../src/agent_assistant/interfaces/desktop.py) queues them for
+   the Qt thread. Each poll collects updates, resolves the current state and
+   refreshes both views.
+6. With speech enabled, `SpeechStream` queues sentences for
+   [SpeechSynthesizer](../src/agent_assistant/speech/synthesizer.py).
+   `_get_model` loads the engine on demand. A speech failure leaves the
+   text answer available and a failed load can be retried on the next turn.
+
+Cancellation is checked before generation, while streaming and before saving
+history. A blocked read or model load can still take time to return. A
+completed exchange remains in history if you interrupt only its playback.
+
+The desktop controller owns preview timing and keeps only the opening and
+latest words for the overlay. Both windows use the same assistant states.
+The overlay animates size changes and samples audio levels on desktop updates.
+The output method `tool_activity(name, detail)` can show a future tool's public
+name and a short description. It does not execute commands.
 
 ## Manual checks
 
-- In the CLI, try `/calc 0.1 + 0.2`, `/calc 1/0` and `/time`. Expect 0.3,
-  a helpful error and the local clock. Try a spoken calculation and compare
-  the displayed expression with what you asked.
+- In the CLI, use `/talk` to record a question. Press Enter to submit it,
+  then type a follow-up to check shared conversation history.
 - With another application focused, hold the overlay mic and release it.
   Interrupt a reply, then open chat and check the transcript. Test wake,
   live and mute. Confirm dragging works with your window manager.
 - In the GUI, send a message, switch personas and ask a follow-up. Toggle
   speech, then use New chat and confirm the transcript clears.
 
-File management, persistent chat history and tool configuration remain future work.
+File management and persistent chat history remain future work.

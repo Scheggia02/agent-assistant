@@ -21,10 +21,12 @@ class HoldToTalk:
     def press(self) -> None:
         if self.active:
             return
+
         self._resume = self.app.wake_listener.active
         self.app.mute()
         self.app.interrupt()
         try:
+            self.app.prepare_microphone()
             self.recording.start()
         except (sd.PortAudioError, OSError, ValueError) as error:
             self.app.output.error(f"Microphone unavailable. {error}")
@@ -33,6 +35,7 @@ class HoldToTalk:
     def release(self, *, send: bool, closing: bool = False) -> None:
         if not self.active:
             return
+
         try:
             audio = self.recording.finish(send=send)
             if audio is not None:
@@ -48,4 +51,5 @@ class HoldToTalk:
     def _restore(self) -> None:
         if self._resume:
             self.app.wake_listener.start()
+
         self._resume = False

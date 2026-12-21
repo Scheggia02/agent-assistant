@@ -3,6 +3,7 @@ import signal
 import unittest
 from io import StringIO
 from runpy import run_path
+from threading import Event
 from unittest.mock import patch
 
 from httpx import ReadTimeout
@@ -11,28 +12,77 @@ from ollama import ChatResponse, ListResponse, ResponseError
 from agent_assistant import config
 from agent_assistant.application import Application
 from agent_assistant.interfaces.cli import main, run_console
-from agent_assistant.llm.conversation import Conversation, UserQueryData
-from agent_assistant.llm.ollama_client import LlmQueryData, OllamaClient
+from agent_assistant.llm import ReplyInterrupted
+from agent_assistant.llm.conversation import Conversation
+from agent_assistant.llm.ollama_client import OllamaClient
 
 
 class OllamaFlowTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("agent_assistant.application.DefaultAudioRecorder"))
+        self.enterContext(patch("agent_assistant.application.AudioRecorder"))
         self.client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client"))
         self.client.return_value.show.return_value.capabilities = ["completion", "thinking"]
         self.llm = OllamaClient("test-model")
         self.chat = self.llm.client.chat
         self.conversation = Conversation(self.llm, "Be concise.")
 
+    def test_thinking_preference_survives_switch(self):
+        self.llm.set_thinking_enabled(True)
+        self.client.return_value.show.return_value.capabilities = ["completion"]
+        self.llm.set_model("simple")
+        self.assertFalse(self.llm.thinking_enabled)
+        self.chat.return_value = ChatResponse(message={"role": "assistant", "content": "Hi"})
+        self.conversation.ask("Hello")
+        self.assertIsNone(self.chat.call_args.kwargs["think"])
+        self.client.return_value.show.return_value.capabilities = ["completion", "thinking"]
+        self.llm.set_model("local")
+        self.assertTrue(self.llm.thinking_enabled)
+        self.assertEqual(self.client.return_value.show.call_count, 3)
+
+    def test_failed_switch_does_not_unload(self):
+        self.client.return_value.show.return_value.capabilities = ["embedding"]
+        with patch.object(self.llm, "_unload") as unload:
+            for name in ("embed", "remote:cloud", "remote-cloud:latest"):
+                with self.assertRaises(ValueError):
+                    self.llm.set_model(name)
+
+            unload.assert_not_called()
+
+        self.assertEqual(self.llm.model, "test-model")
+
+    def test_cancel_during_thinking_closes_stream(self):
+        stop, closed = Event(), Event()
+
+        def chunks():
+            try:
+                stop.set()
+                yield ChatResponse(message={"role": "assistant", "thinking": "hidden"})
+                self.fail("continued after cancellation")
+            finally:
+                closed.set()
+
+        self.chat.return_value = chunks()
+        with self.assertRaises(ReplyInterrupted):
+            self.conversation.ask("Question", on_text=self.fail, stop=stop)
+
+        self.assertTrue(closed.is_set())
+        self.assertEqual(self.conversation.history, [])
+
+    def test_cancel_before_request(self):
+        stop = Event()
+        stop.set()
+        with self.assertRaises(ReplyInterrupted):
+            self.conversation.ask("Question", stop=stop)
+
+        self.chat.assert_not_called()
+
     def test_host_default_and_override(self):
         with patch.dict(os.environ, clear=True):
             defaults = run_path(config.__file__)
             self.assertEqual(defaults["OLLAMA_HOST"], "http://127.0.0.1:11434")
-            self.assertTrue(defaults["OLLAMA_MODEL"].strip())
-            os.environ["OLLAMA_MODEL"] = "custom:tag"
+            self.assertTrue(defaults["DEFAULT_MODEL"].strip())
             os.environ["OLLAMA_HOST"] = "http://localhost:12345"
             custom = run_path(config.__file__)
-            self.assertEqual(custom["OLLAMA_MODEL"], "custom:tag")
             self.assertEqual(custom["OLLAMA_HOST"], "http://localhost:12345")
 
     def test_shared_rules_with_only_the_selected_style(self):
@@ -54,6 +104,7 @@ class OllamaFlowTests(unittest.TestCase):
         ):
             session.return_value.prompt.side_effect = [*commands, "/q"]
             run_console(app)
+
         return output.getvalue()
 
     def test_stalled_stream_returns_to_prompt_without_saving_partial_text(self):
@@ -120,9 +171,12 @@ class OllamaFlowTests(unittest.TestCase):
         self.llm.client.show.return_value.capabilities = ["embedding"]
         app = Application()
         self.addCleanup(app.stop)
-        app._restore_model(self.llm)
+        self.llm.set_model("")
+        app.conversation = self.conversation
+        app._restore_model()
         with self.assertRaisesRegex(ValueError, "/model"):
-            self.llm.chat(LlmQueryData(messages=[]))
+            self.llm.chat(messages=[])
+
         self.chat.assert_not_called()
         self.llm.client.list.return_value = ListResponse(models=[{"model": "chat:latest"}])
         self.llm.client.show.return_value.capabilities = ["completion", "thinking"]
@@ -133,6 +187,7 @@ class OllamaFlowTests(unittest.TestCase):
         for model, overrides in config.MODEL_OVERRIDES.items():
             with self.subTest(model=model):
                 self.assertEqual(config.model_options(model), config.OLLAMA_OPTIONS | overrides)
+
         self.assertEqual(config.model_options("unlisted"), config.OLLAMA_OPTIONS)
         self.assertEqual(config.model_options("bonsai-2"), config.model_options("bonsai-2:latest"))
 
@@ -142,7 +197,7 @@ class OllamaFlowTests(unittest.TestCase):
             self.llm.model = tag
             for thinking, temp, top_p in [(False, 0.7, 0.8), (True, 1.0, 0.95)]:
                 self.llm.set_thinking_enabled(thinking)
-                self.llm.chat(LlmQueryData([]))
+                self.llm.chat([])
                 request = self.chat.call_args.kwargs
                 self.assertEqual(request["think"], thinking)
                 self.assertEqual(
@@ -165,8 +220,8 @@ class OllamaFlowTests(unittest.TestCase):
         for thinking in (False, True):
             chat = Conversation(self.llm, "system")
             self.llm.set_thinking_enabled(thinking)
-            chat.ask(UserQueryData("word " * 7000))
-            chat.ask(UserQueryData("next"))
+            chat.ask("word " * 7000)
+            chat.ask("next")
             self.assertEqual(len(self.chat.call_args.kwargs["messages"]), 2)
 
     def test_streaming_and_thinking_options(self):
@@ -174,22 +229,21 @@ class OllamaFlowTests(unittest.TestCase):
         reply = ChatResponse(message={"role": "assistant", "content": "OK"})
         chunks = []
         self.chat.return_value = iter([reply])
-        self.llm.chat(LlmQueryData([], chunks.append))
+        self.llm.chat([], on_text=chunks.append)
         self.assertEqual(chunks, ["OK"])
         self.assertFalse(self.chat.call_args.kwargs["think"])
         self.assertTrue(self.chat.call_args.kwargs["stream"])
 
         self.llm.set_thinking_enabled(True)
         self.chat.return_value = reply
-        self.assertEqual(self.llm.chat(LlmQueryData([])), "OK")
+        self.assertEqual(self.llm.chat([]), "OK")
         self.chat.assert_called_with(
             model=self.llm.model,
             messages=[],
             think=True,
-            tools=None,
             stream=False,
             options=config.model_options(self.llm.model),
-            keep_alive=config.OLLAMA_KEEP_ALIVE,
+            keep_alive=config.OLLAMA_KEEP_ALIVE_TIME,
         )
 
     def test_failed_turn_preserves_error_and_prior_history_on_retry(self):
@@ -199,13 +253,14 @@ class OllamaFlowTests(unittest.TestCase):
             error,
             ChatResponse(message={"role": "assistant", "content": "Second answer"}),
         ]
-        self.assertEqual(self.conversation.ask(UserQueryData("First")), "First answer")
+        self.assertEqual(self.conversation.ask("First"), "First answer")
         history = self.conversation.history.copy()
         with self.assertRaises(ResponseError) as caught:
-            self.conversation.ask(UserQueryData("Failed"))
+            self.conversation.ask("Failed")
+
         self.assertIs(caught.exception, error)
         self.assertEqual(self.conversation.history, history)
-        self.assertEqual(self.conversation.ask(UserQueryData("Retry")), "Second answer")
+        self.assertEqual(self.conversation.ask("Retry"), "Second answer")
         self.assertEqual(
             self.chat.call_args.kwargs["messages"],
             [
@@ -221,7 +276,7 @@ class OllamaFlowTests(unittest.TestCase):
         unload.assert_not_called()
 
         self.chat.return_value = ChatResponse(message={"role": "assistant", "content": "OK"})
-        self.llm.chat(LlmQueryData([]))
+        self.llm.chat([])
         self.llm.close()
         self.llm.close()
         self.client.assert_called_with(host=self.llm.host, timeout=3.0)
@@ -230,10 +285,12 @@ class OllamaFlowTests(unittest.TestCase):
     def test_unload_error_does_not_break_shutdown(self):
         self.chat.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
-            self.llm.chat(LlmQueryData([]))
+            self.llm.chat([])
+
         self.client.return_value.__enter__.return_value.generate.side_effect = ConnectionError()
         with patch("sys.stderr", new_callable=StringIO) as errors:
             self.llm.close()
+
         self.llm.client.close.assert_called_once()
         self.assertIn("Could not unload", errors.getvalue())
 
@@ -260,22 +317,25 @@ class OllamaFlowTests(unittest.TestCase):
                         main(preferences_path=None)
                 else:
                     main(preferences_path=None)
+
                 factory.return_value.close.assert_called_once()
 
     def test_termination_signals_unwind_and_restore_handlers(self):
         for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
             if sig is None:
                 continue
+
             previous = signal.getsignal(sig)
             with (
                 patch("agent_assistant.application.OllamaClient") as factory,
                 patch(
-                    "agent_assistant.application.SpeechRecognizer",
+                    "agent_assistant.application.SpeechSynthesizer",
                     side_effect=lambda sig=sig, **kwargs: signal.raise_signal(sig),
                 ),
                 self.assertRaises(SystemExit) as exit_status,
             ):
                 main(preferences_path=None)
+
             self.assertEqual(exit_status.exception.code, 128 + sig)
             factory.return_value.close.assert_called_once()
             self.assertEqual(signal.getsignal(sig), previous)
@@ -288,7 +348,8 @@ class OllamaFlowTests(unittest.TestCase):
                     message={"role": "assistant", "content": content}
                 )
                 with self.assertRaisesRegex(ValueError, "empty"):
-                    self.conversation.ask(UserQueryData("Hello"))
+                    self.conversation.ask("Hello")
+
                 self.assertEqual(self.conversation.history, history)
 
     def test_cli_reports_failure_and_accepts_retry(self):
@@ -301,6 +362,7 @@ class OllamaFlowTests(unittest.TestCase):
         ):
             session.return_value.prompt.side_effect = ["Hello", "Retry", "/quit"]
             main(preferences_path=None)
+
         self.assertNotIn("Connected", output.getvalue())
         self.assertIn("Offline", output.getvalue())
         self.assertIn("OK", output.getvalue())

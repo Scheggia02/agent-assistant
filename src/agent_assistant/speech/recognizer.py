@@ -1,7 +1,6 @@
 import os
 
 import numpy as np
-from faster_whisper import WhisperModel
 
 from agent_assistant.audio.config import MODEL_ROOT, SPEECH_HZ, WHISPER_THREADS
 from agent_assistant.interfaces.terminal import Terminal
@@ -23,6 +22,7 @@ def _has_quiet_signal(audio):
     count = audio.size // size
     if count < RETRY_MIN_FRAMES:
         return False
+
     frames = audio[: count * size].reshape(count, size)
     levels = np.sqrt(np.mean(frames**2, axis=1))
     return np.count_nonzero(levels > RETRY_MIN_RMS) >= RETRY_MIN_FRAMES
@@ -44,12 +44,16 @@ class SpeechRecognizer:
         except (RuntimeError, ValueError, OSError) as error:
             if not self._can_fallback:
                 raise
+
             self._switch_to_cpu(error)
 
     def _load(self, device, compute_type):
+        from faster_whisper import WhisperModel
+
         model = TURBO_MODEL
         if (TURBO_DIR / "model.bin").is_file():
             model = str(TURBO_DIR)
+
         return WhisperModel(
             model,
             device=device,
@@ -70,7 +74,9 @@ class SpeechRecognizer:
         except (RuntimeError, ValueError, OSError) as error:
             if not self._can_fallback:
                 raise
+
             self._switch_to_cpu(error)
+
         return self._decode(audio, vad_filter)
 
     def _decode(self, audio, vad_filter):
@@ -99,4 +105,5 @@ class SpeechRecognizer:
             print(
                 f"Speech filter kept {info.duration_after_vad:.2f}s but Whisper decoded no words."
             )
+
         return ""

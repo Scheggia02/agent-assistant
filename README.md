@@ -18,15 +18,16 @@ ollama list
 Already have a local chat model? Use it. Otherwise, download one of your
 choice with `ollama pull <name>`. The assistant never pulls an LLM for you.
 
-From the repository root, install the default voice and start the assistant.
+Start a text session from the repository root.
 
 ```sh
-uv run scripts/setup_pocket.py
 uv run python -m agent_assistant
 ```
 
-Whisper may download its speech recognition model on first launch.
-After setup, only the second command is needed.
+For spoken replies with the default voice, run `uv run scripts/setup_pocket.py`
+once. Whisper may download its weights the first time you send a recording.
+The first transcription and spoken reply can take longer while the models
+load. Both stay available for subsequent turns.
 
 ## Choose an interface
 
@@ -40,25 +41,18 @@ The Qt windows share one running session. Choose **Open overlay** in chat or
 **Open chat** in the pill menu. Neither starts the microphone automatically.
 Drag the middle of the pill to move it. Click there during a reply to stop it.
 Right-click or use the dots for wake, live, mute, persona and quit controls.
+The expanded pill shows a short preview of your question while thinking.
+While the assistant responds, it previews the reply. Click a finished
+preview to open chat.
+The pill expands automatically during a turn and shrinks when idle.
+Opening the overlay enables speech for the session
+and leaves the saved chat speech preference unchanged.
 On Wayland, window placement and stacking depend on the compositor.
 
 Development installs include PySide6 Essentials. For a terminal-only install,
 use `uv run --no-dev python -m agent_assistant`. For a desktop install without
 development tools, use `uv run --no-dev --extra desktop python -m agent_assistant --gui`.
 See the [interface walkthrough](docs/INTERFACES.md).
-
-## Local tools
-
-Type `/calc (12 + 8) * 3` for `(12 + 8) * 3 = 60` or `/time` for this
-computer's date and time. These work in the CLI and desktop chat without an
-LLM request. A compatible model can request either tool from spoken or typed
-questions. The app displays the checked result directly. Automatic tool choice
-and the expression depend on the model. Ask for one operation per turn.
-
-The calculator accepts decimal numbers, parentheses, `+`, `-`, `*`, `/`,
-`%` (remainder), and `^` or `**` for whole powers from −100 to 100. It limits
-input to 256 characters and bounds depth and intermediate sizes. Rounded
-decimal results use `≈`. Symbolic math and arbitrary code are unsupported.
 
 ## Choose a model
 
@@ -79,6 +73,7 @@ for details.
 | `/wake` | Listen for your persona’s wake phrase. |
 | `/live` | Take turns speaking without a wake phrase. |
 | `/mute` | Stop hands-free listening. |
+| `/tts on`, `/tts off` | Enable or disable speech. Enter at an empty prompt skips playback. |
 | `/persona` | Choose a personality and voice. |
 | `/help` | Show all commands. |
 
@@ -90,9 +85,10 @@ high tone after each reply.
 
 ## How it works
 
-Whisper transcribes speech locally. Typed and spoken questions share one
-conversation. Ollama streams replies to the active interface. Pocket TTS or
-Kokoro can read them aloud. See the [architecture](docs/ARCHITECTURE.md).
+Startup checks which local Ollama models can answer. A question starts
+generation. Typed and spoken questions share one conversation, and each
+interface can display replies as they stream. See [when each model runs](docs/ARCHITECTURE.md)
+and [follow a request through the code](docs/INTERFACES.md#follow-a-request-through-the-code).
 
 ## Performance
 

@@ -6,22 +6,28 @@ options in [config.py](../src/agent_assistant/config.py).
 
 ## Startup order
 
-1. `OLLAMA_MODEL` sets the model for this launch.
+1. `OLLAMA_MODEL` explicitly selects a model for this launch. The app checks
+   it even if listing installed models fails. If validation fails, choose a
+   model manually. The app leaves your saved choice intact.
 2. An installed model saved with `/model <name>` takes priority over project defaults.
 3. The app uses `DEFAULT_MODEL` (currently `qwen3.5:9b`) if installed.
 4. With only one other model, the app checks for local model metadata and
    text generation support. Otherwise, select one with `/model <name>`.
 
+[Application._model_candidates](../src/agent_assistant/application.py) owns this
+order. A bare name and its `:latest` tag share one menu entry. The CLI and
+desktop save the installed spelling after a successful manual selection.
 Automatic choices leave your saved preference unchanged. If you have no
 chat models, run `ollama pull <name>` in a shell and select it in the app.
 
 ## Capabilities
 
-The client checks local metadata and completion support before replacing the
+[OllamaClient.set_model](../src/agent_assistant/llm/ollama_client.py) checks
+local metadata and completion support before replacing the
 active model. An invalid manual choice leaves the old model and settings intact.
 The saved thinking preference takes effect whenever the active model supports
-it. Native tool definitions are sent only to models advertising tools.
-Direct commands `/calc` and `/time` work independently of those capabilities.
+it. The first call to `chat` triggers generation. Switching or quitting asks
+Ollama to unload a model only if this session used it.
 
 ## Example results
 

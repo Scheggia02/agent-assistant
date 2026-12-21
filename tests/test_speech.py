@@ -22,10 +22,77 @@ class SpeechTests(unittest.TestCase):
         )
         self.enterContext(
             patch(
-                "agent_assistant.application.DefaultAudioRecorder",
+                "agent_assistant.application.AudioRecorder",
                 side_effect=lambda: AudioRecorder(7),
             )
         )
+
+    def test_text_startup_and_persona_changes_leave_voice_models_cold(self):
+        app = Application()
+        self.addCleanup(app.stop)
+        with (
+            patch("agent_assistant.application.OllamaClient") as llm,
+            patch("agent_assistant.application.whisper_backend") as backend,
+            patch("agent_assistant.application.SpeechRecognizer") as recognizer,
+            patch("agent_assistant.application.input_devices") as devices,
+            patch("agent_assistant.application.sd.default") as default,
+            patch("agent_assistant.speech.synthesizer._load_engine") as load,
+        ):
+            llm.return_value.list_models.return_value = ["local"]
+            llm.return_value.chat.return_value = "Done."
+            app.start()
+            app.change_selection(persona="iris").result(2)
+            self.assertEqual(app.submit_text("Question").result(2), "Done.")
+            app.tts_enabled = True
+            devices.assert_not_called()
+            self.assertFalse(default.mock_calls)
+            backend.assert_not_called()
+            recognizer.assert_not_called()
+            load.assert_not_called()
+
+            backend.return_value = "CPU"
+            recognizer.return_value.transcribe.return_value = "Hello"
+            load.return_value.create.return_value = (np.empty(0), 24000)
+            for _ in range(2):
+                app.submit_voice(np.ones(4800)).result(2)
+
+            backend.assert_called_once()
+            recognizer.assert_called_once()
+            load.assert_called_once()
+            self.assertEqual(load.call_args.args[1], "kokoro")
+            self.assertEqual(load.return_value.create.call_count, 2)
+
+    def test_failed_voice_load_does_not_break_text_or_poison_the_cache(self):
+        app = Application()
+        self.addCleanup(app.stop)
+        with (
+            patch("agent_assistant.application.OllamaClient") as llm,
+            patch("agent_assistant.application.whisper_backend", return_value="CPU"),
+            patch("agent_assistant.application.SpeechRecognizer") as recognizer,
+            patch("agent_assistant.speech.synthesizer._load_engine") as load,
+            patch.object(app.output, "error") as error,
+        ):
+            llm.return_value.list_models.return_value = ["local"]
+            llm.return_value.chat.return_value = "Ready."
+            app.start()
+            app.change_selection(persona="tars").result(2)
+            app.tts_enabled = True
+            retry = Mock()
+            retry.transcribe.return_value = "Again"
+            recognizer.side_effect = [OSError("missing ASR"), retry]
+            app.submit_voice(np.ones(8)).result(2)
+            llm.return_value.chat.assert_not_called()
+            self.assertIn("missing ASR", error.call_args.args[0])
+
+            model = Mock()
+            model.create.return_value = (np.empty(0), 24000)
+            load.side_effect = [OSError("missing TTS"), model]
+            self.assertEqual(app.submit_text("Hello").result(2), "Ready.")
+            self.assertIn("missing TTS", error.call_args.args[0])
+            self.assertEqual(app.conversation.history[-1]["content"], "Ready.")
+            app.submit_voice(np.ones(8)).result(2)
+            retry.transcribe.assert_called_once()
+            model.create.assert_called_once()
 
     @patch("agent_assistant.hardware.sys.platform", "linux")
     @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
@@ -38,6 +105,8 @@ class SpeechTests(unittest.TestCase):
         ]:
             with patch.dict("os.environ", WHISPER_ROCM=enabled):
                 main(preferences_path=None)
+                _ = chat.call_args.args[0].speech_recognizer
+
             recognizer.assert_called_with(
                 cpu_threads=WHISPER_THREADS,
                 device=device,
@@ -48,7 +117,7 @@ class SpeechTests(unittest.TestCase):
     @patch("agent_assistant.application.whisper_backend", new=lambda: "ROCm")
     @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
     @patch("agent_assistant.interfaces.cli.run_console")
-    @patch("agent_assistant.speech.recognizer.WhisperModel")
+    @patch("faster_whisper.WhisperModel")
     def test_turbo_uses_local_model_and_keeps_english_on_fallback(self, model, chat):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -56,7 +125,8 @@ class SpeechTests(unittest.TestCase):
             model.side_effect = [RuntimeError("GPU unavailable"), Mock()]
             with patch("agent_assistant.speech.recognizer.TURBO_DIR", root):
                 main(preferences_path=None)
-            recognizer = chat.call_args.args[0].speech_recognizer
+                recognizer = chat.call_args.args[0].speech_recognizer
+
             self.assertEqual([c.args[0] for c in model.call_args_list], [folder, folder])
             self.assertEqual(model.call_args.kwargs["device"], "cpu")
             recognizer.model.transcribe.return_value = (
@@ -69,7 +139,7 @@ class SpeechTests(unittest.TestCase):
                 audio, language="en", beam_size=5, vad_filter=False
             )
 
-    @patch("agent_assistant.speech.recognizer.WhisperModel")
+    @patch("faster_whisper.WhisperModel")
     def test_gpu_load_failure_switches_to_cpu(self, model):
         model.side_effect = [RuntimeError("GPU unavailable"), Mock()]
         recognizer = SpeechRecognizer(
@@ -81,7 +151,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(model.call_args.kwargs["cpu_threads"], 10)
         self.assertIsNotNone(recognizer.model)
 
-    @patch("agent_assistant.speech.recognizer.WhisperModel")
+    @patch("faster_whisper.WhisperModel")
     def test_retry_original_audio_after_partial_gpu_output(self, model):
         def broken_segments():
             yield SimpleNamespace(text="partial")
@@ -97,15 +167,17 @@ class SpeechTests(unittest.TestCase):
         audio = np.zeros(16000, dtype=np.float32)
         for _ in range(2):
             self.assertEqual(recognizer.transcribe(audio, vad_filter=False), "complete")
+
         gpu.transcribe.assert_called_once()
         self.assertEqual(cpu.transcribe.call_count, 2)
         cpu.transcribe.assert_called_with(audio, language="en", beam_size=5, vad_filter=False)
 
-    @patch("agent_assistant.speech.recognizer.WhisperModel")
+    @patch("faster_whisper.WhisperModel")
     def test_benchmark_gpu_failure_does_not_fall_back(self, model):
         model.side_effect = RuntimeError("GPU unavailable")
         with self.assertRaises(RuntimeError):
             SpeechRecognizer(device="cuda", compute_type="float16", cpu_threads=10)
+
         model.assert_called_once()
 
     def test_manual_and_wake_use_the_same_microphone(self):
@@ -117,9 +189,7 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("agent_assistant.application.sd.check_input_settings"),
             patch("agent_assistant.application.input_devices", return_value={9: "USB Mic"}),
-            patch(
-                "agent_assistant.application.DefaultAudioRecorder", return_value=recorder
-            ) as factory,
+            patch("agent_assistant.application.AudioRecorder", return_value=recorder) as factory,
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
             patch(
@@ -130,12 +200,13 @@ class SpeechTests(unittest.TestCase):
             session.return_value.prompt.side_effect = ["/v", "/mic usb mic", "/voice", "/v", "/q"]
             app.start()
             run_console(app)
+
         factory.assert_called_once_with()
         self.assertIs(app.wake_listener.recorder, recorder)
         self.assertEqual(devices, [7, 9, 9])
         self.assertEqual(app.wake_listener.mic_label, 9)
 
-    @patch("agent_assistant.speech.recognizer.WhisperModel")
+    @patch("faster_whisper.WhisperModel")
     def test_filtered_quiet_voice_retries_once_with_vad(self, model):
         recognizer = SpeechRecognizer()
         audio = np.full(16000, 0.001, dtype=np.float32)
@@ -153,7 +224,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(decode.call_args.kwargs["language"], "en")
         np.testing.assert_allclose(decode.call_args.args[0], audio * 8)
 
-    @patch("agent_assistant.speech.recognizer.WhisperModel")
+    @patch("faster_whisper.WhisperModel")
     def test_single_loud_click_is_not_retried(self, model):
         recognizer = SpeechRecognizer()
         audio = np.zeros(142560, dtype=np.float32)
@@ -166,7 +237,7 @@ class SpeechTests(unittest.TestCase):
     def test_only_manual_recordings_need_whisper_vad(self):
         audio = np.ones(48000, dtype=np.float32) * 0.125
         with (
-            patch("agent_assistant.speech.recognizer.WhisperModel") as model,
+            patch("faster_whisper.WhisperModel") as model,
             patch("agent_assistant.application.WakeListener") as listener,
             patch(
                 "agent_assistant.interfaces.cli._talk",
@@ -185,6 +256,7 @@ class SpeechTests(unittest.TestCase):
             wake.start.side_effect = lambda **kwargs: listener.call_args.args[1](audio).result(2)
             with patch("agent_assistant.application.SpeechSynthesizer"):
                 main(preferences_path=None)
+
         self.assertEqual([c.kwargs["vad_filter"] for c in transcribe.call_args_list], [False, True])
         self.assertIn("Whisper returned no text (1.00s, peak 0.1250)", output.getvalue())
         reply.assert_not_called()
@@ -194,12 +266,14 @@ class SpeechTests(unittest.TestCase):
 
         with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket", voice="current")
+
         speaker.model = loaded = Mock()
         with (
             patch("pathlib.Path.is_file", return_value=False),
             self.assertRaises(FileNotFoundError),
         ):
             speaker.select_voice(PERSONAS["iris"])
+
         self.assertIs(speaker.model, loaded)
         self.assertEqual((speaker.engine, speaker.voice), ("pocket", "current"))
 
@@ -211,6 +285,7 @@ class SpeechTests(unittest.TestCase):
         for engine in ("pocket", "kokoro"):
             with patch("agent_assistant.speech.synthesizer._load_engine"):
                 speaker = SpeechSynthesizer(engine=engine)
+
             with (
                 self.subTest(engine=engine),
                 patch.object(speaker, "_" + engine) as render,
@@ -223,12 +298,13 @@ class SpeechTests(unittest.TestCase):
 
     def test_speech_skips_emoji_and_preserves_numbers_and_word_boundaries(self):
         with (
-            patch("agent_assistant.speech.synthesizer.Kokoro"),
+            patch("kokoro_onnx.Kokoro"),
             patch("pathlib.Path.is_file", return_value=True),
         ):
             speaker = SpeechSynthesizer(engine="kokoro")
+
         speaker.speak("👨‍👩‍👧‍👦 👍🏽 🇮🇹 1️⃣ ❤️")
-        speaker.model.create.assert_not_called()
+        self.assertIsNone(speaker.model)
         with (
             patch.object(speaker, "model") as model,
             patch("agent_assistant.speech.synthesizer.sd.play"),
@@ -242,15 +318,17 @@ class SpeechTests(unittest.TestCase):
     def test_lewis_reuses_session_and_plays_at_native_rate(self):
         with (
             TemporaryDirectory() as folder,
-            patch("agent_assistant.speech.synthesizer.Kokoro") as model,
+            patch("kokoro_onnx.Kokoro") as model,
             patch("agent_assistant.speech.synthesizer.sd.play") as play,
         ):
             root = Path(folder)
             with self.assertRaises(FileNotFoundError):
-                SpeechSynthesizer(root, engine="kokoro")
+                SpeechSynthesizer(root, engine="kokoro").render("Hello")
+
             model.assert_not_called()
             for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
                 (root / name).touch()
+
             speaker = SpeechSynthesizer(root, engine="kokoro")
             speaker.speak("   ")
             model.return_value.create.assert_not_called()
@@ -266,7 +344,7 @@ class SpeechTests(unittest.TestCase):
 
     def test_playback_failure_is_nonfatal_and_tts_off_silences_typed_reply(self):
         with (
-            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.AudioRecorder"),
             patch(
                 "agent_assistant.interfaces.cli._talk",
                 side_effect=lambda app: app.submit_voice(np.ones(8)).result(2),
@@ -295,6 +373,7 @@ class SpeechTests(unittest.TestCase):
             ]
             speaker.return_value.render.side_effect = [OSError("no output"), None]
             main(preferences_path=None)
+
         self.assertEqual(
             [c.args[0] for c in speaker.return_value.render.call_args_list],
             ["first", "third"],
@@ -302,7 +381,7 @@ class SpeechTests(unittest.TestCase):
         self.assertIn("first", output.getvalue())
         self.assertIn("no output", output.getvalue())
         self.assertIn("typed reply", output.getvalue())
-        history = llm.return_value.chat.call_args.args[0].messages
+        history = llm.return_value.chat.call_args.args[0]
         self.assertEqual(
             [m["content"] for m in history[1:]],
             ["one", "first", "three", "third", "typed"],

@@ -17,6 +17,8 @@ from agent_assistant.interfaces.output import Output
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.preferences import PREFERENCES_PATH
 
+_MODEL_ERRORS = (ConnectionError, HTTPError, RequestError, ResponseError, ValueError)
+
 
 def _terminate(signum, _):
     raise SystemExit(128 + signum)
@@ -35,6 +37,7 @@ def main(
             if sig is not None:
                 previous = signal.signal(sig, _terminate)
                 cleanup.callback(signal.signal, sig, previous)
+
         cleanup.callback(app.stop)
         try:
             app.start()
@@ -72,30 +75,25 @@ def run_console(app: Application) -> None:
                 app.output.cue("muted")
                 print("Listening off.")
 
-            case InputType.TTS:
-                match arg.lower():
-                    case "on" | "off" as setting:
+            case InputType.TTS | InputType.THINKING:
+                setting = arg.lower()
+                if setting and setting not in ("on", "off"):
+                    name = "/tts" if command == InputType.TTS else "/think"
+                    print(f"Use {name}, {name} on or {name} off.")
+                    continue
+
+                if command == InputType.TTS:
+                    if setting:
                         app.tts_enabled = setting == "on"
                         app.remember(tts_enabled=app.tts_enabled)
-                    case "":
-                        pass
-                    case _:
-                        print("Use /tts, /tts on or /tts off.")
-                        continue
-                print(f"Spoken replies {'on' if app.tts_enabled else 'off'}.")
 
-            case InputType.THINKING:
-                match arg.lower():
-                    case "on" | "off" as setting:
+                    print(f"Spoken replies {'on' if app.tts_enabled else 'off'}.")
+                else:
+                    if setting:
                         app.conversation.llm.set_thinking_enabled(setting == "on")
                         app.remember(thinking=setting == "on")
-                    case "":
-                        pass
-                    case _:
-                        print("Use /think, /think on or /think off.")
-                        continue
 
-                _thinking_status(app)
+                    _thinking_status(app)
 
             case InputType.MICROPHONE:
                 try:
@@ -107,6 +105,7 @@ def run_console(app: Application) -> None:
                 if arg:
                     print("Use /mic <id or name> to select a microphone first.")
                     continue
+
                 try:
                     if command == InputType.TALK:
                         app.push_to_talk(lambda: _talk(app))
@@ -125,35 +124,28 @@ def run_console(app: Application) -> None:
 
             case InputType.PROMPT:
                 try:
-                    app.prompt(arg)
-                except (
-                    ConnectionError,
-                    HTTPError,
-                    RequestError,
-                    ResponseError,
-                    ValueError,
-                ) as error:
+                    app.submit_text(arg, background_audio=True).result()
+                except _MODEL_ERRORS as error:
                     app.output.error(f"\nOllama error: {error}")
                     print("Check that Ollama is running and your model is available.\n")
 
             case InputType.HELP:
                 model = app.conversation.llm.model or "none selected"
                 print(f"Ollama model: {model} | Host: {OLLAMA_HOST}")
-                print("- /mic to list inputs, /mic <id or name> to select one.")
-                print("- /v, /voice or /talk to record. Enter to send, Ctrl+C to cancel.")
-                print("- /calc <expression> for arithmetic, /time for local date and time.")
-                print("- /wake for the wake phrase")
-                print("- /live for continuous conversation")
-                print("- /mute to stop listening for a wake phrase.")
-                print(
-                    "- /tts [on|off] for spoken replies. Press "
-                    "Enter at an empty prompt to skip audio."
-                )
-                print("- /thinking [on|off] for llm thinking mode usage.")
-                print("- /model [model_name] to list installed models or switch models.")
-                print("- /persona to choose a personality.")
-                print("- /reset to clear chat")
-                print("- /quit to exit.")
+                print(_HELP)
+
+
+_HELP = """- /mic to list inputs, /mic <id or name> to select one.
+- /v, /voice or /talk to record. Enter to send, Ctrl+C to cancel.
+- /wake for the wake phrase.
+- /live for continuous conversation.
+- /mute to stop hands-free listening.
+- /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.
+- /think [on|off] for thinking mode.
+- /model [model_name] to list installed models or switch models.
+- /persona to choose a personality.
+- /reset to clear chat.
+- /quit to exit."""
 
 
 def _talk(app: Application) -> None:
@@ -169,6 +161,7 @@ def _talk(app: Application) -> None:
         print("Recording cancelled.")
     finally:
         audio = recording.finish(send=send)
+
     if audio is not None:
         job = app.submit_voice(audio)
         try:
@@ -184,13 +177,16 @@ def _persona(app: Application, key: str) -> None:
         for name, profile in PERSONAS.items():
             marker = "*" if name == app.persona else " "
             print(f"{marker} /persona {name}  {profile.description}  ({profile.wake_phrase})")
+
         return
+
     try:
-        profile = app.select_persona(key)
+        app.change_selection(persona=key).result()
     except (OSError, ValueError) as error:
         print(f"Keeping {PERSONAS[app.persona].name}. {error}")
         return
-    app.remember(persona=key)
+
+    profile = PERSONAS[key]
     print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
 
 
@@ -205,29 +201,19 @@ def _thinking_status(app: Application) -> None:
 def _pick_llm_model(app: Application, name: str) -> None:
     llm = app.conversation.llm
     try:
-        models = llm.list_models()
-    except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
-        print(f"Cannot list Ollama models: {error}")
-        return
-
-    if name and name not in models and f"{name}:latest" in models:
-        name += ":latest"
-
-    if name in models:
-        try:
-            app.select_model(name)
-        except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
-            print(f"Cannot select model. Keeping {llm.model}. {error}")
+        models = app.refresh_models()
+        if name:
+            app.change_selection(model=name).result()
+            print(f"Set Ollama model: {llm.model}")
+            _thinking_status(app)
             return
-        app.remember(model=name)
-        print(f"Set Ollama model: {llm.model}")
-        _thinking_status(app)
+    except _MODEL_ERRORS as error:
+        print(f"Cannot select model. Keeping {llm.model}. {error}")
         return
 
-    if name:
-        print(f"Model '{name}' is not installed. Keeping {llm.model}.")
     if not models:
         print("No models installed in Ollama. Run 'ollama pull <name>', then /model <name>.")
+
     for model in models:
         marker = "*" if llm.is_current_model(model) else " "
         print(f"{marker} /model {model}")

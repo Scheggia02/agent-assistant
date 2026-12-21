@@ -25,18 +25,23 @@ def find_microphone(devices: dict[int, str], query: str, *, saved_id: int | None
     if query.isdecimal() and saved_id is None:
         if int(query) in devices:
             return int(query)
+
         raise ValueError("Unknown input ID. Use /mic to list devices.")
 
     name = query.casefold()
     matches = [i for i, label in devices.items() if label.casefold() == name]
     if saved_id is not None and saved_id in matches:
         return saved_id
+
     if not matches and saved_id is None:
         matches = [i for i, label in devices.items() if name in label.casefold()]
+
     if not matches:
         raise ValueError(f"No input named '{query}'. Use /mic to list devices.")
+
     if len(matches) > 1:
         raise ValueError(f"Multiple inputs match. Use /mic with one of these IDs: {matches}")
+
     return matches[0]
 
 
@@ -44,23 +49,18 @@ def audio_level(samples: np.ndarray) -> float:
     """Map float32 mono RMS to a unit display level outside the audio callback."""
     if not samples.size:
         return 0.0
+
     rms = float(np.sqrt(np.mean(samples**2)))
     return min(1.0, (rms * 6) ** 0.5)
 
 
 class AudioRecorder:
-    def __init__(self, device: int | None, sample_rate: int = INPUT_HZ) -> None:
+    def __init__(self, device: int | None = None, sample_rate: int = INPUT_HZ) -> None:
         self.device = device
         self.sample_rate = sample_rate
 
     def resample(self, audio: np.ndarray) -> np.ndarray:
         return resample_speech(audio, self.sample_rate)
-
-
-class DefaultAudioRecorder(AudioRecorder):
-    def __init__(self) -> None:
-        input_device, _ = sd.default.device
-        super().__init__(input_device, INPUT_HZ)
 
 
 class Recording:
@@ -81,6 +81,7 @@ class Recording:
     def start(self) -> None:
         if self.stream is not None:
             return
+
         self.frames.clear()
         self.stream = sd.InputStream(
             device=self.recorder.device,
@@ -99,6 +100,7 @@ class Recording:
         """Close the stream before reading frames owned by its callback."""
         if self.stream is None:
             return None
+
         try:
             self.stream.close()
             if send and self.frames:

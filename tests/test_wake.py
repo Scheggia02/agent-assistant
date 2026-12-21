@@ -44,6 +44,7 @@ class WakeTests(unittest.TestCase):
             self.wake.set_persona(PERSONAS["iris"])
             old.join.assert_called_once()
             start.assert_called_once()
+
         self.assertEqual(self.wake.recorder.device, 7)
         self.assertIsNone(self.wake.detector)
         self.assertEqual(self.wake.profile.wake_phrase, "Hey Iris")
@@ -52,6 +53,7 @@ class WakeTests(unittest.TestCase):
         with patch.object(self.wake, "start") as start:
             self.wake.set_persona(PERSONAS["tars"])
             start.assert_not_called()
+
         self.assertEqual(self.wake.profile.wake_phrase, "Hey TARS")
 
     @patch("agent_assistant.audio.wake.sd.InputStream")
@@ -64,6 +66,7 @@ class WakeTests(unittest.TestCase):
                 data = block[:, None].copy()
                 callback(data, len(data), None, None)
                 data.fill(0)
+
             frames = wake._frames(chunks)
             first, pcm = next(frames)
             second, _ = next(frames)
@@ -97,6 +100,7 @@ class WakeTests(unittest.TestCase):
                 self.wake._frames = Mock(return_value=[self.frame] * 3)
                 self.wake.detector.predict.side_effect = [False, True]
                 self.assertTrue(self.wake._wait())
+
         self.assertEqual(playback.suppress.call_count, 2)
 
     @patch("agent_assistant.audio.wake.SpeechDetector")
@@ -143,6 +147,7 @@ class WakeTests(unittest.TestCase):
             check.side_effect = ValueError("unsupported")
             with self.assertRaises(ValueError):
                 app.microphone("8")
+
         self.assertEqual(self.wake.mic_label, 7)
         self.assertEqual(app.preferences.microphone, 7)
 
@@ -263,7 +268,7 @@ class WakeTests(unittest.TestCase):
 
         with (
             patch("agent_assistant.application.OllamaClient"),
-            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.AudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch("agent_assistant.interfaces.cli._talk") as window,
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
@@ -279,7 +284,9 @@ class WakeTests(unittest.TestCase):
                 patch("agent_assistant.application.Conversation") as chat,
             ):
                 main(preferences_path=None)
+
             chat.return_value.ask.assert_not_called()
+
         self.assertEqual(
             events,
             ["start", "mute", "manual", "start", "mute", "mute", "manual", "mute"],

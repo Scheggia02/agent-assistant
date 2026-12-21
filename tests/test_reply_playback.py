@@ -19,8 +19,8 @@ class ReplyPlaybackTests(unittest.TestCase):
         speaker = Mock(playback=PlaybackReference())
         conversation = Mock()
 
-        def respond(query):
-            query.on_text_event("First. Second. ")
+        def respond(text, *, on_text, stop):
+            on_text("First. Second. ")
             return "First. Second."
 
         conversation.ask.side_effect = respond
@@ -50,11 +50,13 @@ class ReplyPlaybackTests(unittest.TestCase):
                 self.assertEqual(speaker.playback.position, 2)
                 with contextlib.suppress(sd.CallbackStop):
                     callback(out, 5, None, None)
+
                 np.testing.assert_array_equal(out[:, 0], [-1, -1, 0, 0, 0])
                 stream.call_args.kwargs["finished_callback"]()
                 self.assertEqual(result.result(2), "First. Second.")
             finally:
                 stop.set()
+
         stream.return_value.close.assert_called_once()
         self.assertFalse(speaker.playback.active)
 
@@ -76,6 +78,7 @@ class ReplyPlaybackTests(unittest.TestCase):
         self.assertFalse(output.ready())
         with self.assertRaises(sd.CallbackAbort):
             fill(block, 4, None, None)
+
         self.assertFalse(block.any())
         output.close()
         self.assertFalse(output.queue)

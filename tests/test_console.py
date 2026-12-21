@@ -23,6 +23,7 @@ class ConsoleTests(unittest.TestCase):
         app.audio_recorder = AudioRecorder(7)
         with patch("builtins.print") as output:
             app.microphone("")
+
         self.assertEqual(output.call_count, 2)
         output.assert_any_call("* 7  USB Mic")
         output.assert_any_call("  9  Headset")
@@ -35,6 +36,7 @@ class ConsoleTests(unittest.TestCase):
         for query in ("u", "6", "missing"):
             with self.assertRaises(ValueError):
                 find_microphone(devices, query)
+
         with self.assertRaises(ValueError):
             find_microphone(devices, "Head", saved_id=7)
 
@@ -63,7 +65,9 @@ class ConsoleTests(unittest.TestCase):
                 with patch("agent_assistant.interfaces.cli.Terminal.session") as session:
                     session.return_value.prompt.side_effect = [command, "/q"]
                     run_console(app)
+
                 self.assertEqual(app.tts_enabled, expected, command)
+
             output.assert_any_call("Spoken replies on.")
             output.assert_any_call("Use /tts, /tts on or /tts off.")
 
@@ -116,6 +120,7 @@ class ConsoleTests(unittest.TestCase):
             finally:
                 app.skip_audio()
                 app.stop()
+
         self.assertEqual(stream.return_value.abort.call_count, 3)
         self.assertEqual(
             [message["content"] for message in app.conversation.history],
@@ -139,12 +144,13 @@ class ConsoleTests(unittest.TestCase):
         ):
             session.return_value.prompt.side_effect = commands
             run_console(app)
+
         app.start_wake.assert_called_once_with()
         app.start_live.assert_called_once_with()
         app.microphone.assert_called_once_with("USB Mic")
         app.push_to_talk.assert_called_once()
         self.assertEqual(
-            [call.args[0] for call in app.prompt.call_args_list],
+            [call.args[0] for call in app.submit_text.call_args_list],
             ["Keep  this Case", "/unknown text"],
         )
 
@@ -157,6 +163,7 @@ class ConsoleTests(unittest.TestCase):
         ):
             session.return_value.prompt.side_effect = commands
             run_console(app)
+
         self.assertEqual(app.method_calls, [])
 
     def test_shutdown_drains_voice_before_closing_client(self):
@@ -165,7 +172,7 @@ class ConsoleTests(unittest.TestCase):
         with (
             patch("agent_assistant.application.OllamaClient") as client,
             patch("agent_assistant.application.whisper_backend", return_value="CPU"),
-            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.AudioRecorder"),
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
             patch("agent_assistant.application.WakeListener") as wake,
@@ -183,5 +190,7 @@ class ConsoleTests(unittest.TestCase):
                 app._worker.submit(finish)
             finally:
                 app.stop()
+
             app.stop()
+
         self.assertEqual(events, ["mute", "interrupted", "close"])

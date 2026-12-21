@@ -1,18 +1,9 @@
-"""Shared look for every window: colours, fonts and style sheets.
-
-The overlay, the chat window and the menus all import from here, so a
-colour changes in one place and the app keeps looking like one thing.
-
-Surfaces go from dark to light: the window, then panels (the same colour
-as the overlay pill), then raised controls such as buttons.
-"""
+"""Shared desktop colours, type and styles."""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMenu
 
-# ---------------------------------------------------------------------------
-# Colours
-# ---------------------------------------------------------------------------
+from agent_assistant.interfaces.output import AssistantState as State
 
 WINDOW = "#182027"  # Chat window background.
 BACKGROUND = "#202a32"  # Overlay pill, menus and chat panels.
@@ -34,17 +25,37 @@ AMBER = "#ffc66e"
 ERROR = "#ff917e"
 DIM = "#acbace"
 
-# ---------------------------------------------------------------------------
-# Fonts
-# ---------------------------------------------------------------------------
+STATE_COLORS = {
+    State.IDLE: DIM,
+    State.LISTENING: MINT,
+    State.RECORDING: "#6edbff",
+    State.TRANSCRIBING: "#aea6ff",
+    State.THINKING: "#c5a6ff",
+    State.EXECUTING_TOOL: "#c5a6ff",
+    State.REPLYING: "#9bbaff",
+    State.SPEAKING: MINT,
+    State.SWITCHING: DIM,
+    State.MUTED: DIM,
+    State.ERROR: ERROR,
+    State.NEEDS_INPUT: AMBER,
+    State.COMPLETED: MINT,
+}
 
-# Preferred fonts, in order; Qt falls back to the next one if missing.
+
+_LABELS = {
+    State.RECORDING: "Listening",
+    State.TRANSCRIBING: "Processing",
+    State.REPLYING: "Responding",
+}
+
+
+def state_label(state: State) -> str:
+    """Short status shared by the pill and the chat header."""
+    return _LABELS.get(state, state.value)
+
+
 FONT_FAMILIES = ("Inter", "Roboto", "Segoe UI", "Noto Sans")
 FONT_CSS = ", ".join(f'"{name}"' for name in FONT_FAMILIES)
-
-# ---------------------------------------------------------------------------
-# Context menu
-# ---------------------------------------------------------------------------
 
 MENU_STYLE = f"""
 QMenu {{
@@ -83,12 +94,9 @@ def style_menu(menu: QMenu) -> None:
     """
     for widget in (menu, *menu.findChildren(QMenu)):
         widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
     menu.setStyleSheet(MENU_STYLE)
 
-
-# ---------------------------------------------------------------------------
-# Chat window
-# ---------------------------------------------------------------------------
 
 # Buttons take a "role" property: primary (mint, Send), stop (red outline)
 # or quiet (no fill until hovered, for header actions).

@@ -5,7 +5,6 @@ import shutil
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
-from enum import StrEnum
 
 import numpy as np
 import sounddevice as sd
@@ -26,27 +25,11 @@ CUE_FREQUENCIES = {
 }
 
 
-class TextEffect(StrEnum):
-    ITALIC = "\x1b[3m"
-    BOLD = "\033[1m"
-
-
-class TextColor(StrEnum):
-    BLACK = "\033[30m"
-    GRAY = "\033[90m"
-    LIGHT_GRAY = "\033[37m"
-    WHITE = "\033[37m"
-    RED = "\033[31m"
-    GREEN = "\033[32m"
-    YELLOW = "\033[33m"
-    BLUE = "\033[34m"
-    MAGENTA = "\033[35m"
-    CYAN = "\033[36m"
-
-
-class TerminalControl(StrEnum):
-    RESET = "\033[0m"
-    ERASE = "\r\033[2K"
+_GRAY = "\033[90m"
+_LIGHT_GRAY = "\033[37m"
+_BOLD = "\033[1m"
+_RESET = "\033[0m"
+_ERASE = "\r\033[2K"
 
 
 class Terminal:
@@ -73,26 +56,22 @@ class Terminal:
         return PromptSession(
             message=text,
             key_bindings=bindings,
-            style=Style.from_dict(
-                {
-                    "prompt": "bold #ffffff",
-                    "": "#ffffff",  # typed input
-                }
-            ),
+            style=Style.from_dict({"prompt": "bold #ffffff", "": "#ffffff"}),
             multiline=True,
         )
 
     @staticmethod
-    def style_text(text: str, color: TextColor, effect: TextEffect | None = None) -> str:
+    def style_text(text: str, color: str) -> str:
         if not sys.stdout.isatty() or os.getenv("TERM") == "dumb" or os.getenv("NO_COLOR"):
             return text
-        return f"{effect or ''}{color}{text}{TerminalControl.RESET}"
+
+        return f"{color}{text}{_RESET}"
 
     @classmethod
     def clear_status(cls) -> None:
         if cls._visible:
             cls._visible = False
-            print(TerminalControl.ERASE, end="", flush=True)
+            print(_ERASE, end="", flush=True)
 
     @classmethod
     @contextmanager
@@ -101,9 +80,11 @@ class Terminal:
             message = "- Agent is thinking..."
         elif message == AssistantState.TRANSCRIBING:
             message = "Transcribing..."
+
         if sys.stdout.isatty() and os.getenv("TERM") != "dumb":
             cls._visible = True
-            print(cls.style_text(message, TextColor.GRAY), end="", flush=True)
+            print(cls.style_text(message, _GRAY), end="", flush=True)
+
         try:
             yield
         finally:
@@ -114,14 +95,14 @@ class Terminal:
         cls.clear_status()
         label = f"- {name or 'Assistant'}{' (Thinking)' if thinking else ''}: "
         print(
-            cls.style_text(label, TextColor.GRAY, TextEffect.BOLD),
+            cls.style_text(label, _BOLD + _GRAY),
             end="",
             flush=True,
         )
 
     @classmethod
     def write(cls, text: str) -> None:
-        print(cls.style_text(text, TextColor.LIGHT_GRAY), end="", flush=True)
+        print(cls.style_text(text, _LIGHT_GRAY), end="", flush=True)
 
     @staticmethod
     def separator() -> None:
@@ -132,6 +113,7 @@ class Terminal:
         """Play short local cues outside the real-time PortAudio callback."""
         if not self.sounds:
             return
+
         t = np.arange(INPUT_HZ * CUE_MS // 1000) / INPUT_HZ
         tones = [
             0.12 * np.sin(2 * np.pi * hz * t) * np.hanning(len(t)) for hz in CUE_FREQUENCIES[sound]
@@ -142,6 +124,10 @@ class Terminal:
             self.sounds = False
             print(f"Audio cues unavailable. {error}")
 
+    def tool_activity(self, name: str, detail: str = "") -> None:
+        if self._visible:
+            print(_ERASE + self.style_text(name, _GRAY), end="", flush=True)
+
     def error(self, message: str) -> None:
         self.clear_status()
         print(message)
@@ -149,9 +135,3 @@ class Terminal:
 
     def transcription(self, text: str) -> None:
         print(f"Transcription: {text}")
-
-    def tool_started(self) -> None:
-        if self._visible:
-            self.clear_status()
-            print(AssistantState.EXECUTING_TOOL, end="", flush=True)
-            type(self)._visible = True

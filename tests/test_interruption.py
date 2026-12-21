@@ -7,7 +7,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 from ollama import ChatResponse
 
+from agent_assistant.application import Application
 from agent_assistant.audio.playback_reference import PlaybackReference
+from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.audio.wake import WakeListener
 from agent_assistant.interfaces.cli import main
 from agent_assistant.llm.conversation import Conversation
@@ -53,6 +55,7 @@ class InterruptionTests(unittest.TestCase):
     def test_playback_reference_released_on_output_error(self):
         with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket")
+
         with (
             patch.object(speaker, "_pocket", return_value=(np.ones(22050), 22050)),
             patch("agent_assistant.audio.playback.sd.OutputStream") as stream,
@@ -60,6 +63,7 @@ class InterruptionTests(unittest.TestCase):
         ):
             stream.return_value.start.side_effect = OSError("no output")
             speaker.speak("test", stop=Event())
+
         stream.return_value.close.assert_called_once()
         self.assertFalse(speaker.playback.active)
 
@@ -71,6 +75,7 @@ class InterruptionTests(unittest.TestCase):
         stream.start.side_effect = started.set
         with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket")
+
         speaker.render = Mock(return_value=(np.ones(512), 22050))
         with ThreadPoolExecutor(1) as pool:
             result = pool.submit(speaker.speak, "Test", stop=stop)
@@ -81,13 +86,16 @@ class InterruptionTests(unittest.TestCase):
                 self.assertTrue(data.all())
             finally:
                 stop.set()
+
             result.result(2)
+
         stream.abort.assert_called_once()
 
     @patch("agent_assistant.speech.synthesizer.sd.OutputStream")
     def test_cancel_during_render_never_starts_playback(self, output):
         with patch("agent_assistant.speech.synthesizer.PocketEngine"):
             speaker = SpeechSynthesizer(engine="pocket")
+
         stop = Event()
 
         def render(text):
@@ -96,14 +104,45 @@ class InterruptionTests(unittest.TestCase):
 
         with patch.object(speaker, "_pocket", render):
             speaker.speak("Hello.", stop=stop)
+
         output.assert_not_called()
+
+    def test_spoken_request_replaces_a_pending_cli_request(self):
+        app = Application()
+        self.addCleanup(app.stop)
+        app.conversation = Conversation(Mock(), "system")
+        app.audio_recorder = AudioRecorder(3)
+        app.speech_recognizer = Mock()
+        app.speech_recognizer.transcribe.return_value = "replacement"
+        started = Event()
+
+        def chat(messages, *, on_text, stop):
+            if messages[-1]["content"] == "typed":
+                started.set()
+                self.assertTrue(stop.wait(2))
+                return "discarded"
+
+            return "complete"
+
+        app.conversation.llm.chat.side_effect = chat
+        typed = app.submit_text("typed", background_audio=True)
+        self.assertTrue(started.wait(2))
+        self.assertTrue(app.turn_pending())
+        voice = app.submit_voice(np.ones(4800), speech_confirmed=True)
+        self.assertEqual(typed.result(2), "")
+        voice.result(2)
+        self.assertFalse(app.turn_pending())
+        self.assertEqual(
+            [message["content"] for message in app.conversation.history],
+            ["replacement", "complete"],
+        )
 
     def test_cancel_after_final_chunk_discards_the_turn(self):
         stop = Event()
         conversation = Conversation(Mock(), "system")
 
-        def generate(query):
-            query.on_text_event("Last chunk")
+        def generate(messages, *, on_text, stop):
+            on_text("Last chunk")
             stop.set()
             return "Last chunk"
 
@@ -117,10 +156,10 @@ class InterruptionTests(unittest.TestCase):
         speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)))
         conversation = Conversation(Mock(), "system")
 
-        def generate(query):
-            query.on_text_event("Partial")
+        def generate(messages, *, on_text, stop):
+            on_text("Partial")
             speech.stop.set()
-            query.on_text_event(" answer.")
+            on_text(" answer.")
             return "Partial answer."
 
         conversation.llm.chat.side_effect = generate
@@ -155,6 +194,7 @@ class InterruptionTests(unittest.TestCase):
             speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)), stop)
             reply = Reply(conversation=conversation, question="Hello", speech=speech, stop=stop)
             self.assertEqual(reply.run(), "")
+
         self.assertTrue(closed.is_set())
         speaker.render.assert_called_once_with("One.")
         self.assertEqual(conversation.history, [])
@@ -188,8 +228,10 @@ class InterruptionTests(unittest.TestCase):
         def commands():
             if not factory.return_value.start.called:
                 return "/wake"
+
             if calls:
                 return "/quit"
+
             listener = factory.return_value
             listener.stop.is_set.return_value = False
             send, interrupt = factory.call_args.args[1:]
@@ -203,7 +245,7 @@ class InterruptionTests(unittest.TestCase):
 
         with (
             patch("agent_assistant.application.OllamaClient"),
-            patch("agent_assistant.application.DefaultAudioRecorder"),
+            patch("agent_assistant.application.AudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
             patch.object(Reply, "run", reply),
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
@@ -214,4 +256,5 @@ class InterruptionTests(unittest.TestCase):
                 patch("agent_assistant.application.SpeechSynthesizer"),
             ):
                 main(preferences_path=None)
+
         self.assertEqual(calls, ["first", "next"])
