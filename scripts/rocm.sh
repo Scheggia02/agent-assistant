@@ -9,7 +9,7 @@ runtime=/usr/local/lib/ollama/rocm_v7_2
 if [[ ${1:-} == auto ]]; then
     if [[ ! -f "$cache/ready-4.9.3" ]] || ! timeout 10 bash "$PWD/scripts/rocm.sh" check; then
         echo "ROCm unavailable or not set up. Using Whisper CPU INT8." >&2
-        WHISPER_ROCM=0 exec "$py" -m agent_assistant
+        WHISPER_ROCM=0 exec "$py" -m agent_assistant "${@:2}"
     fi
 fi
 export HF_HUB_OFFLINE=1
@@ -55,7 +55,7 @@ export LD_LIBRARY_PATH="$cache/opt/rocm-7.2.1/lib:$runtime${LD_LIBRARY_PATH:+:$L
 export PYTHONPATH="$cache/ct2${PYTHONPATH:+:$PYTHONPATH}"
 if [[ $1 == auto ]]; then
     echo "Using Whisper ROCm FP16."
-    WHISPER_ROCM=1 exec "$py" -m agent_assistant
+    WHISPER_ROCM=1 exec "$py" -m agent_assistant "${@:2}"
 fi
 "$py" -c '
 from pathlib import Path
@@ -70,5 +70,5 @@ if "float16" not in ct.get_supported_compute_types("cuda"):
 '
 case "$1" in
     gpu-test) exec "$py" scripts/benchmark_whisper.py cuda ;;
-    run) WHISPER_ROCM=1 exec "$py" -m agent_assistant ;;
+    run) WHISPER_ROCM=1 exec "$py" -m agent_assistant "${@:2}" ;;
 esac

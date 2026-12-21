@@ -40,6 +40,14 @@ def find_microphone(devices: dict[int, str], query: str, *, saved_id: int | None
     return matches[0]
 
 
+def audio_level(samples: np.ndarray) -> float:
+    """Map float32 mono RMS to a unit display level outside the audio callback."""
+    if not samples.size:
+        return 0.0
+    rms = float(np.sqrt(np.mean(samples**2)))
+    return min(1.0, (rms * 6) ** 0.5)
+
+
 class AudioRecorder:
     def __init__(self, device: int | None, sample_rate: int = INPUT_HZ) -> None:
         self.device = device
@@ -53,3 +61,48 @@ class DefaultAudioRecorder(AudioRecorder):
     def __init__(self) -> None:
         input_device, _ = sd.default.device
         super().__init__(input_device, INPUT_HZ)
+
+
+class Recording:
+    """Own a manual microphone stream until release, cancellation or focus loss."""
+
+    def __init__(self, recorder: AudioRecorder) -> None:
+        self.recorder = recorder
+        self.frames: list[np.ndarray] = []
+        self.stream: sd.InputStream | None = None
+
+    @property
+    def level(self) -> float:
+        return audio_level(self.frames[-1]) if self.frames else 0.0
+
+    def _capture(self, data, count, timing, status):
+        self.frames.append(data[:, 0].copy())
+
+    def start(self) -> None:
+        if self.stream is not None:
+            return
+        self.frames.clear()
+        self.stream = sd.InputStream(
+            device=self.recorder.device,
+            samplerate=self.recorder.sample_rate,
+            channels=1,
+            dtype="float32",
+            callback=self._capture,
+        )
+        try:
+            self.stream.start()
+        except BaseException:
+            self.finish(send=False)
+            raise
+
+    def finish(self, *, send: bool) -> np.ndarray | None:
+        """Close the stream before reading frames owned by its callback."""
+        if self.stream is None:
+            return None
+        try:
+            self.stream.close()
+            if send and self.frames:
+                return np.concatenate(self.frames)
+        finally:
+            self.stream = None
+            self.frames.clear()

@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
@@ -22,7 +23,7 @@ from agent_assistant.config import (
     system_prompt,
 )
 from agent_assistant.hardware import whisper_backend
-from agent_assistant.interfaces.push_to_talk import voice_window
+from agent_assistant.interfaces.output import AssistantState, Output
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.llm.ollama_client import OllamaClient
@@ -36,7 +37,12 @@ from agent_assistant.speech.synthesizer import SpeechSynthesizer
 class Application:
     """Coordinate one conversation across text, voice, and playback workers."""
 
-    def __init__(self, preferences_path: Path | None = None) -> None:
+    def __init__(
+        self, preferences_path: Path | None = None, *, output: Output | None = None
+    ) -> None:
+        self.output = output or Terminal()
+        self.models: list[str] = []
+        self.current_turn: Future | None = None
         self._preferences_path = preferences_path
         self.preferences = Preferences.load(preferences_path) if preferences_path else Preferences()
         self._cleanup = ExitStack()
@@ -61,16 +67,30 @@ class Application:
         """Respect saved choices without pulling a model or guessing between alternatives."""
         try:
             models = llm.list_models()
-            if any(llm.is_current_model(name) for name in models):
+            self.models = models
+            if override := os.getenv("OLLAMA_MODEL"):
+                llm.set_model(override)
                 return
-            if self.preferences.model:
-                print(f"Saved model {llm.model} is unavailable.")
-            if DEFAULT_MODEL in models:
-                llm.set_model(DEFAULT_MODEL)
-                return
-            if len(models) == 1 and llm.is_local_chat_model(models[0]):
-                llm.set_model(models[0])
-                return
+            saved = self.preferences.model
+            candidates = [saved, DEFAULT_MODEL]
+            if len(models) == 1:
+                candidates.append(models[0])
+            checked = set()
+            for name in candidates:
+                if not name or name.removesuffix(":latest") in checked:
+                    continue
+                checked.add(name.removesuffix(":latest"))
+                if not any(
+                    m.removesuffix(":latest") == name.removesuffix(":latest") for m in models
+                ):
+                    if name == saved:
+                        print(f"Saved model {name} is unavailable.")
+                    continue
+                try:
+                    llm.set_model(name)
+                    return
+                except ValueError as error:
+                    print(error)
         except (ConnectionError, HTTPError, RequestError, ResponseError, ValueError) as error:
             print(f"Cannot check Ollama models. Retry with /model. {error}")
         else:
@@ -98,13 +118,13 @@ class Application:
     def start(self) -> None:
         # Register cleanup as resources become available, including partial startup.
         prefs = self.preferences
-        override = os.getenv("OLLAMA_MODEL")
-        llm = OllamaClient(model=override or prefs.model or DEFAULT_MODEL, host=OLLAMA_HOST)
+        llm = OllamaClient(model="", host=OLLAMA_HOST)
         self._cleanup.callback(llm.close)
-        if not override:
-            self._restore_model(llm)
+        self._restore_model(llm)
         if prefs.thinking is not None:
             llm.set_thinking_enabled(prefs.thinking)
+            if prefs.thinking and not llm.supports_thinking:
+                print("Thinking requested but unavailable on this model.")
         print(f"Ollama model: {llm.model or 'none selected'} | Host: {OLLAMA_HOST}")
         self.audio_recorder = DefaultAudioRecorder()
 
@@ -129,6 +149,9 @@ class Application:
             self._wake_turn,
             self.interrupt,
             playback=self.speech_synthesizer.playback,
+            cue=self.output.cue,
+            report_error=self.output.error,
+            turn_pending=self.turn_pending,
         )
         self._cleanup.callback(self.wake_listener.mute)
         self.wake_listener.set_persona(PERSONAS[self.persona])
@@ -164,7 +187,7 @@ class Application:
         speech = None
         if self.tts_enabled:
             self.skip_audio()
-            speech = SpeechStream(self.speech_synthesizer, self._speech_worker)
+            speech = SpeechStream(self.speech_synthesizer, self._speech_worker, output=self.output)
             self._audio_stop = speech.stop
 
         return Reply(
@@ -173,6 +196,7 @@ class Application:
             assistant_name=PERSONAS[self.persona].name,
             stop=stop,
             speech=speech,
+            output=self.output,
         ).run()
 
     def reset_chat(self) -> None:
@@ -245,7 +269,8 @@ class Application:
     def mute(self) -> None:
         self.wake_listener.mute()
 
-    def push_to_talk(self) -> None:
+    def push_to_talk(self, capture: Callable[[], None]) -> None:
+        """Pause the hands-free listener for an exclusive manual session."""
         mic = self.audio_recorder
         resume = self.wake_listener.active
         self.mute()
@@ -253,7 +278,7 @@ class Application:
             self.interrupt()
             self.tts_enabled = True
             print(f"Push-to-talk mic {mic.device}. Use /mic to switch.")
-            voice_window(mic, self._submit_voice, self.interrupt)
+            capture()
         finally:
             if resume:
                 self.wake_listener.start()
@@ -264,26 +289,61 @@ class Application:
 
     def _wake_turn(self, audio: np.ndarray) -> Future[None] | None:
         if not self.wake_listener.stop.is_set():
-            return self._submit_voice(audio, speech_confirmed=True)
+            return self.submit_voice(audio, speech_confirmed=True)
 
-    def _submit_voice(self, audio: np.ndarray, *, speech_confirmed: bool = False) -> Future[None]:
+    def change_selection(self, *, model: str, persona: str) -> Future[None]:
+        """Keep model inspection and voice loading off the interface thread."""
+
+        def apply() -> None:
+            if not self.conversation.llm.is_current_model(model):
+                self.select_model(model)
+                self.remember(model=model)
+            if persona != self.persona:
+                self.select_persona(persona)
+                self.remember(persona=persona)
+
+        return self._worker.submit(apply)
+
+    def turn_pending(self) -> bool:
+        """Check the latest worker turn without waiting for generation or playback."""
+        job = self.current_turn
+        return job is not None and not job.done()
+
+    def submit_text(self, text: str) -> Future[str]:
+        """Run a cancellable desktop turn on the existing serial worker."""
         self.interrupt()
         self._cancelled = Event()
-        return self._worker.submit(self._voice_turn, audio, self._cancelled, speech_confirmed)
+        self.current_turn = self._worker.submit(self._text_turn, text, self._cancelled)
+        return self.current_turn
+
+    def _text_turn(self, text: str, stop: Event) -> str:
+        with self._turn:
+            return self._reply(text, stop)
+
+    def submit_voice(self, audio: np.ndarray, *, speech_confirmed: bool = False) -> Future[None]:
+        self.interrupt()
+        self._cancelled = Event()
+        self.current_turn = self._worker.submit(
+            self._voice_turn, audio, self._cancelled, speech_confirmed
+        )
+        return self.current_turn
 
     def _voice_turn(self, audio: np.ndarray, stop: Event, speech_confirmed: bool) -> None:
         with self._turn:
             if stop.is_set():
                 return
             try:
+                self.output.cue("sent")
+                if stop.is_set():
+                    return
                 self._process_voice(audio, stop, speech_confirmed)
             except Exception as error:  # noqa: BLE001
                 # A failed background turn must leave text chat available.
                 if not stop.is_set():
-                    print(f"Voice turn failed: {error}")
+                    self.output.error(f"Voice turn failed: {error}")
 
     def _process_voice(self, audio: np.ndarray, stop: Event, speech_confirmed: bool) -> None:
-        with Terminal.status("Transcribing..."):
+        with self.output.status(AssistantState.TRANSCRIBING):
             # Wake capture already confirmed speech with Silero.
             text = self.speech_recognizer.transcribe(
                 self.audio_recorder.resample(audio), vad_filter=not speech_confirmed
@@ -293,7 +353,7 @@ class Application:
         if not text:
             duration = len(audio) / self.audio_recorder.sample_rate
             peak = abs(audio).max() if len(audio) else 0
-            print(f"Whisper returned no text ({duration:.2f}s, peak {peak:.4f}).")
+            self.output.error(f"Whisper returned no text ({duration:.2f}s, peak {peak:.4f}).")
             return
-        print(f"Transcription: {text}")
+        self.output.transcription(text)
         self._reply(text, stop)

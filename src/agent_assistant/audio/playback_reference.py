@@ -4,7 +4,7 @@ import numpy as np
 from scipy.signal import correlate
 
 from agent_assistant.audio.config import PCM16, SPEECH_HZ
-from agent_assistant.audio.recorder import resample_speech
+from agent_assistant.audio.recorder import audio_level, resample_speech
 
 ECHO_LOOKBACK_MS = 400
 CLOCK_MARGIN_MS = 40
@@ -32,6 +32,16 @@ class PlaybackReference:
     @property
     def active(self) -> bool:
         return self._current is not None
+
+    @property
+    def level(self) -> float:
+        """Sample the latest 40 ms of playback without work on the output callback."""
+        current = self._current
+        if current is None:
+            return 0.0
+        reference, rate = current
+        end = self.position * SPEECH_HZ // rate
+        return audio_level(reference[max(0, end - SPEECH_HZ // 25) : end])
 
     def suppress(self, pcm: np.ndarray) -> np.ndarray:
         current = self._current

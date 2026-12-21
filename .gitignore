@@ -51,9 +51,6 @@ assets/models/
 *.safetensors
 *.gguf
 
-# Agents local Markdowns
-docs/
-
 # Generated audio (keep source audio fixtures under tests/fixtures if needed)
 generated_audio/
 

@@ -52,7 +52,7 @@ def whisper_backend() -> str:
     return "CUDA" if cuda_available() else "CPU"
 
 
-def prepare_runtime() -> None:
+def prepare_runtime(*args: str) -> None:
     """Run before importing faster-whisper or the audio engines."""
     if sys.platform == "win32":
         _windows_cuda_paths()
@@ -63,4 +63,4 @@ def prepare_runtime() -> None:
         and Path("/bin/bash").is_file()
         and not cuda_available()
     ):
-        os.execv("/bin/bash", ["bash", str(ROCM_LAUNCHER), "auto"])
+        os.execv("/bin/bash", ["bash", str(ROCM_LAUNCHER), "auto", *args])

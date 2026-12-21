@@ -7,9 +7,23 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from enum import StrEnum
 
+import numpy as np
+import sounddevice as sd
 from prompt_toolkit import PromptSession
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
+
+from agent_assistant.audio.config import INPUT_HZ
+from agent_assistant.interfaces.output import AssistantState, Cue
+
+CUE_MS = 75
+CUE_FREQUENCIES = {
+    "armed": (520, 880),
+    "ready": (880,),
+    "sent": (520,),
+    "muted": (880, 520),
+    "error": (300, 240),
+}
 
 
 class TextEffect(StrEnum):
@@ -39,6 +53,9 @@ class Terminal:
     """Terminal input and display shared by the console and voice workers."""
 
     _visible = False
+
+    def __init__(self, *, sounds: bool = False) -> None:
+        self.sounds = sounds
 
     @staticmethod
     def session(text: str) -> PromptSession[str]:
@@ -80,6 +97,10 @@ class Terminal:
     @classmethod
     @contextmanager
     def status(cls, message: str) -> Iterator[None]:
+        if message == AssistantState.THINKING:
+            message = "- Agent is thinking..."
+        elif message == AssistantState.TRANSCRIBING:
+            message = "Transcribing..."
         if sys.stdout.isatty() and os.getenv("TERM") != "dumb":
             cls._visible = True
             print(cls.style_text(message, TextColor.GRAY), end="", flush=True)
@@ -106,3 +127,31 @@ class Terminal:
     def separator() -> None:
         width = shutil.get_terminal_size(fallback=(80, 24)).columns
         print("\n\n" + "─" * max(1, width - 1), flush=True)
+
+    def cue(self, sound: Cue) -> None:
+        """Play short local cues outside the real-time PortAudio callback."""
+        if not self.sounds:
+            return
+        t = np.arange(INPUT_HZ * CUE_MS // 1000) / INPUT_HZ
+        tones = [
+            0.12 * np.sin(2 * np.pi * hz * t) * np.hanning(len(t)) for hz in CUE_FREQUENCIES[sound]
+        ]
+        try:
+            sd.play(np.concatenate(tones).astype(np.float32), INPUT_HZ, blocking=True)
+        except (sd.PortAudioError, OSError, ValueError) as error:
+            self.sounds = False
+            print(f"Audio cues unavailable. {error}")
+
+    def error(self, message: str) -> None:
+        self.clear_status()
+        print(message)
+        self.cue("error")
+
+    def transcription(self, text: str) -> None:
+        print(f"Transcription: {text}")
+
+    def tool_started(self) -> None:
+        if self._visible:
+            self.clear_status()
+            print(AssistantState.EXECUTING_TOOL, end="", flush=True)
+            type(self)._visible = True

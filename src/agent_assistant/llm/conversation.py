@@ -5,15 +5,13 @@ from threading import Event
 
 from agent_assistant.config import REPLY_RESERVE_TOKENS, model_options
 from agent_assistant.llm.ollama_client import LlmQueryData, OllamaClient
+from agent_assistant.tools import COMMANDS, execute
 
 # Allow for role markers and the model's chat template on each message.
 MESSAGE_OVERHEAD = 16
 WORD_CHARS_PER_TOKEN = 4
+TOOL_SCHEMA_RESERVE = 256
 _TOKEN_PARTS = re.compile(r"[a-zA-Z]+|[^ \t]")
-
-
-class ReplyInterrupted(Exception):
-    """Cancel a turn without saving an incomplete answer."""
 
 
 @dataclass
@@ -21,6 +19,7 @@ class UserQueryData:
     text: str
     on_text_event: Callable[[str], None] | None = None
     stop: Event | None = None
+    on_tool: Callable[[], None] | None = None
 
 
 def estimated_tokens(text: str) -> int:
@@ -67,6 +66,7 @@ class Conversation:
         remaining = (
             model_options(self.llm.model, self.llm.thinking_enabled)["num_ctx"]
             - REPLY_RESERVE_TOKENS
+            - (TOOL_SCHEMA_RESERVE if self.llm.supports_tools else 0)
             - sum(estimated_tokens(prompt["content"]) for prompt in system)
             - estimated_tokens(user_query.text)
         )
@@ -83,13 +83,45 @@ class Conversation:
         llm_query = LlmQueryData(
             messages=[*system, *history, user_message],
             on_text_event=user_query.on_text_event,
+            stop_event=user_query.stop,
         )
-        answer = self.llm.chat(llm_query)
-        if user_query.stop and user_query.stop.is_set():
-            raise ReplyInterrupted
+        answer = self._answer(llm_query, user_query)
+        llm_query.check_cancelled()
 
         self.history = [*history, user_message, {"role": "assistant", "content": answer}]
         return answer
+
+    def _answer(self, query: LlmQueryData, user: UserQueryData) -> str:
+        """Return authoritative results directly for the two single-step tools."""
+        query.check_cancelled()
+        command, *args = user.text.strip().split(maxsplit=1) or [""]
+        prefix = ""
+        if command.lower() in COMMANDS:
+            name = COMMANDS[command.lower()]
+            arguments = {"expression": args[0]} if args else {}
+        else:
+            reply = self.llm.chat(query)
+            if isinstance(reply, str):
+                return reply
+            calls = reply.tool_calls or ()
+            if len(calls) != 1:
+                raise ValueError("Ask for one tool operation at a time.")
+            name = calls[0].function.name
+            arguments = calls[0].function.arguments
+            if reply.content:
+                prefix = reply.content + "\n"
+        query.check_cancelled()
+        if user.on_tool:
+            user.on_tool()
+        query.check_cancelled()
+        try:
+            result = execute(name, arguments)
+        except ValueError as error:
+            result = f"Tool error: {error}"
+        query.check_cancelled()
+        if query.on_text_event:
+            query.on_text_event(("\n" if prefix else "") + result)
+        return prefix + result
 
     def set_system_prompt(self, prompt: str) -> None:
         self.system_prompts[0] = {"role": "system", "content": prompt}

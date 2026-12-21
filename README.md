@@ -28,6 +28,38 @@ uv run python -m agent_assistant
 Whisper may download its speech recognition model on first launch.
 After setup, only the second command is needed.
 
+## Choose an interface
+
+| Command | Interface |
+| --- | --- |
+| `uv run python -m agent_assistant` | Terminal, including voice without opening a window |
+| `uv run python -m agent_assistant --overlay` | Floating status pill. Hold the mic to speak and release to send. |
+| `uv run python -m agent_assistant --gui` | Desktop chat with model and persona selectors, voice input, optional speech, Stop and New chat |
+
+The Qt windows share one running session. Choose **Open overlay** in chat or
+**Open chat** in the pill menu. Neither starts the microphone automatically.
+Drag the middle of the pill to move it. Click there during a reply to stop it.
+Right-click or use the dots for wake, live, mute, persona and quit controls.
+On Wayland, window placement and stacking depend on the compositor.
+
+Development installs include PySide6 Essentials. For a terminal-only install,
+use `uv run --no-dev python -m agent_assistant`. For a desktop install without
+development tools, use `uv run --no-dev --extra desktop python -m agent_assistant --gui`.
+See the [interface walkthrough](docs/INTERFACES.md).
+
+## Local tools
+
+Type `/calc (12 + 8) * 3` for `(12 + 8) * 3 = 60` or `/time` for this
+computer's date and time. These work in the CLI and desktop chat without an
+LLM request. A compatible model can request either tool from spoken or typed
+questions. The app displays the checked result directly. Automatic tool choice
+and the expression depend on the model. Ask for one operation per turn.
+
+The calculator accepts decimal numbers, parentheses, `+`, `-`, `*`, `/`,
+`%` (remainder), and `^` or `**` for whole powers from −100 to 100. It limits
+input to 256 characters and bounds depth and intermediate sizes. Rounded
+decimal results use `≈`. Symbolic math and arbitrary code are unsupported.
+
 ## Choose a model
 
 Use `/model` to list installed models and `/model <name>` to switch. Your
@@ -43,7 +75,7 @@ for details.
 | Command | What it does |
 | --- | --- |
 | `/mic` | List microphones. Select one with `/mic <name or ID>`. |
-| `/v` | Open push-to-talk. Hold Space to speak and release to send. |
+| `/v`, `/voice`, `/talk` | Record in the terminal. Press Enter to send or Ctrl+C to cancel. |
 | `/wake` | Listen for your persona’s wake phrase. |
 | `/live` | Take turns speaking without a wake phrase. |
 | `/mute` | Stop hands-free listening. |
@@ -51,13 +83,16 @@ for details.
 | `/help` | Show all commands. |
 
 For wake and live modes, run `bash scripts/setup_wake.sh` once.
-[Voice setup and commands](docs/USAGE.md) covers extra voices and local settings.
+A rising pair means wake listening has started. A high tone means speak,
+a lower tone means the recording was submitted, two low tones indicate an
+error, and a falling pair confirms `/mute`. In `/live`, wait for the next
+high tone after each reply.
 
 ## How it works
 
 Whisper transcribes speech locally. Typed and spoken questions share one
-conversation. Ollama streams the reply to the terminal while Pocket TTS or
-Kokoro reads it aloud. See the [architecture](docs/ARCHITECTURE.md).
+conversation. Ollama streams replies to the active interface. Pocket TTS or
+Kokoro can read them aloud. See the [architecture](docs/ARCHITECTURE.md).
 
 ## Performance
 
@@ -95,4 +130,4 @@ Run `uv run ruff format` to apply formatting. Pyright checks the application in
 `src/`. Ruff also checks scripts and tests. See [AGENTS.md](AGENTS.md) for
 the project's Python conventions.
 
-[Roadmap](ROADMAP.md) · [Interface plans](docs/INTERFACES.md)
+[Roadmap](ROADMAP.md) · [Interfaces](docs/INTERFACES.md)

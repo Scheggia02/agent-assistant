@@ -123,8 +123,8 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
             patch(
-                "agent_assistant.application.voice_window",
-                side_effect=lambda mic, *_: devices.append(mic.device),
+                "agent_assistant.interfaces.cli._talk",
+                side_effect=lambda app: devices.append(app.audio_recorder.device),
             ),
         ):
             session.return_value.prompt.side_effect = ["/v", "/mic usb mic", "/voice", "/v", "/q"]
@@ -169,8 +169,8 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.speech.recognizer.WhisperModel") as model,
             patch("agent_assistant.application.WakeListener") as listener,
             patch(
-                "agent_assistant.application.voice_window",
-                side_effect=lambda recorder, send, interrupt: send(audio).result(2),
+                "agent_assistant.interfaces.cli._talk",
+                side_effect=lambda app: app.submit_voice(audio).result(2),
             ),
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("agent_assistant.application.Reply.run") as reply,
@@ -268,8 +268,8 @@ class SpeechTests(unittest.TestCase):
         with (
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch(
-                "agent_assistant.application.voice_window",
-                side_effect=lambda recorder, send, interrupt: send(np.ones(8)).result(2),
+                "agent_assistant.interfaces.cli._talk",
+                side_effect=lambda app: app.submit_voice(np.ones(8)).result(2),
             ),
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer") as speaker,

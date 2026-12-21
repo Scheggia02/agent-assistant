@@ -1,0 +1,32 @@
+"""Small output contract. Callers may run on voice and playback threads."""
+
+from contextlib import AbstractContextManager
+from enum import StrEnum
+from typing import Literal, Protocol
+
+Cue = Literal["ready", "sent", "error", "armed", "muted"]
+
+
+class AssistantState(StrEnum):
+    IDLE = "Ready"
+    LISTENING = "Listening"
+    RECORDING = "Recording"
+    TRANSCRIBING = "Transcribing"
+    THINKING = "Thinking"
+    EXECUTING_TOOL = "Using tool"
+    REPLYING = "Replying"
+    SPEAKING = "Speaking"
+    SWITCHING = "Switching"
+    MUTED = "Muted"
+    ERROR = "Error"
+
+
+class Output(Protocol):
+    def status(self, message: AssistantState) -> AbstractContextManager[None]: ...
+    def begin_reply(self, name: str, thinking: bool) -> None: ...
+    def write(self, text: str) -> None: ...
+    def separator(self) -> None: ...
+    def transcription(self, text: str) -> None: ...
+    def tool_started(self) -> None: ...
+    def error(self, message: str) -> None: ...
+    def cue(self, sound: Cue) -> None: ...

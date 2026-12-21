@@ -4,7 +4,7 @@ from enum import Enum, auto
 class InputType(Enum):
     QUIT = auto()
     RESET_CHAT = auto()
-    PUSH_TO_TALK = auto()
+    TALK = auto()
     PERSONALITY = auto()
     MICROPHONE = auto()
     LIVE = auto()
@@ -23,8 +23,9 @@ _COMMANDS = {
     "/exit": InputType.QUIT,
     "/reset": InputType.RESET_CHAT,
     "/r": InputType.RESET_CHAT,
-    "/voice": InputType.PUSH_TO_TALK,
-    "/v": InputType.PUSH_TO_TALK,
+    "/talk": InputType.TALK,
+    "/voice": InputType.TALK,
+    "/v": InputType.TALK,
     "/persona": InputType.PERSONALITY,
     "/p": InputType.PERSONALITY,
     "/mic": InputType.MICROPHONE,

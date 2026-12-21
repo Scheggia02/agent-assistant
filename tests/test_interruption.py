@@ -150,6 +150,7 @@ class InterruptionTests(unittest.TestCase):
         speaker.render.side_effect = render
         with patch("agent_assistant.llm.ollama_client.Client") as client:
             client.return_value.chat.return_value = chunks()
+            client.return_value.show.return_value.capabilities = ["completion"]
             conversation = Conversation(OllamaClient("test"), "system")
             speech = SpeechStream(speaker, self.enterContext(ThreadPoolExecutor(1)), stop)
             reply = Reply(conversation=conversation, question="Hello", speech=speech, stop=stop)

@@ -16,6 +16,8 @@ class Preferences:
     thinking: bool | None = None
     persona: str | None = None
     tts_enabled: bool | None = None
+    overlay_x: int | None = None
+    overlay_y: int | None = None
     microphone: int | None = None
     microphone_name: str | None = None
 
@@ -41,6 +43,9 @@ class Preferences:
         for key in ("thinking", "tts_enabled"):
             if isinstance(data.get(key), bool):
                 setattr(prefs, key, data[key])
+        x, y = data.get("overlay_x"), data.get("overlay_y")
+        if type(x) is int and type(y) is int and max(abs(x), abs(y)) < 1_000_000:
+            prefs.overlay_x, prefs.overlay_y = x, y
         # Earlier versions saved independent manual and wake IDs.
         for key in ("microphone", "wake_microphone"):
             device = data.get(key)

@@ -48,13 +48,13 @@ class PreferenceTests(unittest.TestCase):
             "SpeechRecognizer",
             "SpeechSynthesizer",
             "WakeListener",
-            "voice_window",
             "sd.check_input_settings",
         ):
             self.enterContext(patch(f"agent_assistant.application.{name}"))
         self.enterContext(patch("agent_assistant.application.whisper_backend", return_value="CPU"))
+        self.enterContext(patch("agent_assistant.interfaces.cli._talk"))
         client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client")).return_value
-        client.show.return_value.capabilities = ["completion"]
+        client.show.return_value.capabilities = ["completion", "thinking"]
         self.enterContext(
             patch(
                 "agent_assistant.llm.ollama_client.OllamaClient.list_models",

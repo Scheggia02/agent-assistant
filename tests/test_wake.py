@@ -265,7 +265,7 @@ class WakeTests(unittest.TestCase):
             patch("agent_assistant.application.OllamaClient"),
             patch("agent_assistant.application.DefaultAudioRecorder"),
             patch("agent_assistant.application.WakeListener") as factory,
-            patch("agent_assistant.application.voice_window") as window,
+            patch("agent_assistant.interfaces.cli._talk") as window,
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
         ):
             session.return_value.prompt.side_effect = ["/wake", "/v", "/mute", "/voice", "/q"]

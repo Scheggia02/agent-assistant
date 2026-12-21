@@ -19,6 +19,7 @@ class OllamaFlowTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("agent_assistant.application.DefaultAudioRecorder"))
         self.client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client"))
+        self.client.return_value.show.return_value.capabilities = ["completion", "thinking"]
         self.llm = OllamaClient("test-model")
         self.chat = self.llm.client.chat
         self.conversation = Conversation(self.llm, "Be concise.")
@@ -124,6 +125,7 @@ class OllamaFlowTests(unittest.TestCase):
             self.llm.chat(LlmQueryData(messages=[]))
         self.chat.assert_not_called()
         self.llm.client.list.return_value = ListResponse(models=[{"model": "chat:latest"}])
+        self.llm.client.show.return_value.capabilities = ["completion", "thinking"]
         self.run_commands("/model chat")
         self.assertEqual(self.llm.model, "chat:latest")
 
@@ -184,6 +186,7 @@ class OllamaFlowTests(unittest.TestCase):
             model=self.llm.model,
             messages=[],
             think=True,
+            tools=None,
             stream=False,
             options=config.model_options(self.llm.model),
             keep_alive=config.OLLAMA_KEEP_ALIVE,

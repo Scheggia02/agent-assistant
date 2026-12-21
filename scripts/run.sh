@@ -1,1 +1,1 @@
-uv run python -m agent_assistant
+uv run python -m agent_assistant "$@"

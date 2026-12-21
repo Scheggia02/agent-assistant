@@ -45,7 +45,10 @@ class ConsoleTests(unittest.TestCase):
         app.audio_recorder = Mock(device=0)
         app.conversation = Mock()
         self.assertFalse(app.tts_enabled)
-        with patch("agent_assistant.application.voice_window"), patch("builtins.print") as output:
+        with (
+            patch("agent_assistant.interfaces.cli._talk"),
+            patch("builtins.print") as output,
+        ):
             for command, expected in [
                 ("/tts ON", True),
                 ("/tts", True),
@@ -139,7 +142,7 @@ class ConsoleTests(unittest.TestCase):
         app.start_wake.assert_called_once_with()
         app.start_live.assert_called_once_with()
         app.microphone.assert_called_once_with("USB Mic")
-        app.push_to_talk.assert_called_once_with()
+        app.push_to_talk.assert_called_once()
         self.assertEqual(
             [call.args[0] for call in app.prompt.call_args_list],
             ["Keep  this Case", "/unknown text"],

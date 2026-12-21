@@ -14,8 +14,9 @@ import sounddevice as sd
 
 from agent_assistant.audio.config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
 from agent_assistant.audio.playback_reference import PlaybackReference
-from agent_assistant.audio.recorder import AudioRecorder
+from agent_assistant.audio.recorder import AudioRecorder, audio_level
 from agent_assistant.config import PERSONAS
+from agent_assistant.interfaces.output import Cue
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.personas.base import Persona
 
@@ -129,7 +130,14 @@ class WakeListener:
         interrupt: Callable[[], None] | None = None,
         *,
         playback: PlaybackReference | None = None,
+        cue: Callable[[Cue], None] = lambda _: None,
+        report_error: Callable[[str], None] = print,
+        turn_pending: Callable[[], bool] = lambda: False,
     ) -> None:
+        self.report_error = report_error
+        self.turn_pending = turn_pending
+        self.recording_level: float | None = None
+        self.cue = cue
         self.playback = playback
         self.debug = os.getenv("WAKE_DEBUG") == "1"
         self.interrupt = interrupt
@@ -232,6 +240,8 @@ class WakeListener:
         with self._stream() as stream:
             for index, (raw, pcm) in enumerate(self._frames(stream), start=1):
                 if index == 1:
+                    if self.report_input:
+                        self.cue("armed")
                     print(
                         f'\nMic {self.mic_label} ready. Say "{self.profile.wake_phrase}", '
                         "then wait for the tone. Type /mute to stop.",
@@ -276,6 +286,7 @@ class WakeListener:
         last_voice = 0
         with self._stream() as stream:
             for raw, pcm in self._frames(stream):
+                self.recording_level = audio_level(raw)
                 frames.append(raw.copy())
                 # Once speech starts, quieter syllables should reset the silence timer.
                 threshold = SPEECH_CONTINUE if last_voice else SPEECH_START
@@ -286,6 +297,7 @@ class WakeListener:
                     return None
                 if last_voice and (len(frames) - last_voice) * FRAME_MS >= MAX_SILENCE_MS:
                     break
+
                 if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
                     print(
                         f"Reached {MAX_RECORDING_MS // 1000}s without a full pause. "
@@ -306,20 +318,26 @@ class WakeListener:
         voiced = quiet = tail = 0
         pending = None
         with self._stream() as stream:
+            self.cue("ready")
             print(
                 f"Live conversation on mic {self.mic_label}. Speak freely. /mute to stop.",
                 flush=True,
             )
             for raw, pcm in self._frames(stream):
-                if (pending is not None and not pending.done()) or (
-                    self.playback is not None and self.playback.active
+                if (
+                    self.turn_pending()
+                    or (pending is not None and not pending.done())
+                    or (self.playback is not None and self.playback.active)
                 ):
                     tail = LIVE_ECHO_TAIL_MS
                     continue
                 if tail:
                     if tail == LIVE_ECHO_TAIL_MS:
+                        # Ignore frames containing the ready tone and speaker echo.
+                        self.cue("ready")
                         self.vad.reset_states()
                         preroll.clear()
+                        self.recording_level = None
                         frames.clear()
                         voiced = quiet = 0
                     tail = max(0, tail - FRAME_MS)
@@ -338,9 +356,12 @@ class WakeListener:
                     quiet = 0 if score >= SPEECH_CONTINUE else quiet + FRAME_MS
                     if len(frames) * FRAME_MS < MAX_RECORDING_MS:
                         frames.append(raw.copy())
+                self.recording_level = audio_level(raw)
                 if quiet < MAX_SILENCE_MS:
                     continue
+                self.recording_level = None
                 if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
+                    self.cue("error")
                     print("Recording too long. Try a shorter request.")
                 elif not self.stop.is_set():
                     pending = self.send(np.concatenate(frames))
@@ -368,7 +389,11 @@ class WakeListener:
                 if self.stop.is_set():
                     break
                 print("Speak now.", flush=True)
+                self.recording_level = 0.0
                 audio = self._capture()
+                self.recording_level = None
+                if audio is None and not self.stop.is_set():
+                    self.cue("error")
                 # Dispatch without blocking wake detection during the reply.
                 if audio is not None and not self.stop.is_set():
                     try:
@@ -376,4 +401,6 @@ class WakeListener:
                     except RuntimeError as error:
                         print(f"Voice turn failed: {error}")
         except Exception as error:  # noqa: BLE001 - surface thread failures and keep manual input available
-            print(f"Listening stopped: {error}. Use /v for manual input.")
+            self.report_error(f"Listening stopped: {error}")
+        finally:
+            self.recording_level = None

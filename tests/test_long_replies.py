@@ -48,6 +48,7 @@ class LongReplyTests(unittest.TestCase):
             patch("sys.stderr", new_callable=StringIO) as errors,
         ):
             client.return_value.chat.return_value = iter([response])
+            client.return_value.show.return_value.capabilities = ["completion"]
             OllamaClient("test").chat(LlmQueryData([], chunks.append))
         self.assertEqual(chunks, ["partial"])
         self.assertIn("token limit", errors.getvalue())

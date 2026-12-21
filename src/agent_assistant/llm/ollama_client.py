@@ -1,9 +1,10 @@
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from threading import Event
 
 from httpx import ReadTimeout
-from ollama import ChatResponse, Client
+from ollama import ChatResponse, Client, Message
 
 from agent_assistant.config import (
     DEFAULT_THINKING,
@@ -11,41 +12,78 @@ from agent_assistant.config import (
     OLLAMA_TIMEOUT_SECONDS,
     model_options,
 )
+from agent_assistant.llm import ReplyInterrupted
+from agent_assistant.tools import TOOLS
 
 
 @dataclass
 class LlmQueryData:
     messages: list[dict[str, str]]
     on_text_event: Callable[[str], None] | None = None
+    stop_event: Event | None = None
+
+    def check_cancelled(self) -> None:
+        if self.stop_event and self.stop_event.is_set():
+            raise ReplyInterrupted
 
 
 class OllamaClient:
     def __init__(self, model: str, host: str = "http://127.0.0.1:11434") -> None:
-        self.model = model
         self.host = host
         self._used = False
-        self.thinking_enabled = DEFAULT_THINKING
+        self.thinking_requested = DEFAULT_THINKING
         self.client = Client(host=host, timeout=OLLAMA_TIMEOUT_SECONDS)
+        self.capabilities: frozenset[str] = frozenset()
+        self.model = ""
+        if model:
+            try:
+                self.set_model(model)
+            except BaseException:
+                self.client.close()
+                raise
+
+    @property
+    def thinking_enabled(self) -> bool:
+        return self.thinking_requested and self.supports_thinking
 
     def set_thinking_enabled(self, is_enabled: bool) -> None:
-        self.thinking_enabled = is_enabled
+        self.thinking_requested = is_enabled
 
     def list_models(self) -> list[str]:
         return sorted(item.model for item in self.client.list().models if item.model)
 
-    def is_local_chat_model(self, name: str) -> bool:
-        """Require local model metadata before selecting an unfamiliar tag automatically."""
-        if name.endswith(("-cloud", ":cloud")):
-            return False
-        info = self.client.show(name)
-        return bool(info.modelinfo) and "completion" in (info.capabilities or ())
-
     def is_current_model(self, name: str) -> bool:
         return name.removesuffix(":latest") == self.model.removesuffix(":latest")
 
-    def set_model(self, name: str) -> None:
+    @property
+    def supports_thinking(self) -> bool:
+        return "thinking" in self.capabilities
+
+    @property
+    def supports_tools(self) -> bool:
+        return "tools" in self.capabilities
+
+    def set_model(self, model_name: str) -> None:
+        # The order matters. We validate the new model before unloading
+        # the current one. If validation fails, the current model remains available.
+        capabilities = self._get_capabilities(model_name) if model_name else frozenset()
+
         self._unload()
-        self.model = name
+        self.model = model_name
+        self.capabilities = capabilities
+
+    def _get_capabilities(self, model_name: str) -> frozenset[str]:
+        """Return the capabilities of a compatible local chat model."""
+        if model_name.lower().removesuffix(":latest").endswith(("-cloud", ":cloud")):
+            raise ValueError("Select a local model.")
+
+        info = self.client.show(model_name)
+        capabilities = frozenset(info.capabilities or ())
+
+        if not info.modelinfo or "completion" not in capabilities:
+            raise ValueError(f"{model_name} is not a supported local chat model.")
+
+        return capabilities
 
     def _unload(self) -> None:
         if not self._used:
@@ -65,7 +103,8 @@ class OllamaClient:
         finally:
             self.client.close()
 
-    def chat(self, query: LlmQueryData) -> str:
+    def chat(self, query: LlmQueryData) -> str | Message:
+        query.check_cancelled()
         if not self.model:
             raise ValueError("Choose an installed chat model with /model <name> first.")
         # An interrupted request can still leave a runner loaded on the server.
@@ -78,34 +117,39 @@ class OllamaClient:
                 "Use /model to choose a smaller installed model or retry."
             ) from error
 
-    def _request_reply(self, query: LlmQueryData) -> str:
+    def _request_reply(self, query: LlmQueryData) -> str | Message:
         response = self.client.chat(
             model=self.model,
             messages=query.messages,
-            think=self.thinking_enabled,
+            think=self.thinking_enabled if self.supports_thinking else None,
+            tools=TOOLS if self.supports_tools else None,
             keep_alive=OLLAMA_KEEP_ALIVE,
             options=model_options(self.model, self.thinking_enabled),
             stream=query.on_text_event is not None,
         )
-        if isinstance(response, ChatResponse):
-            reason = response.done_reason
-            answer = (response.message.content or "").strip()
-        else:
-            assert query.on_text_event is not None
-            parts = []
-            reason = None
-            try:
-                for chunk in response:
-                    reason = chunk.done_reason
-                    if text := chunk.message.content:
-                        parts.append(text)
+        chunks = [response] if isinstance(response, ChatResponse) else response
+        parts: list[str] = []
+        calls: list[Message.ToolCall] = []
+        reason = None
+        try:
+            for chunk in chunks:
+                query.check_cancelled()
+                reason = chunk.done_reason
+                calls.extend(chunk.message.tool_calls or ())
+                if text := chunk.message.content:
+                    parts.append(text)
+                    if query.on_text_event:
                         query.on_text_event(text)
-            finally:
-                # Close Ollama's HTTP generator on interruption as well as completion.
-                if close := getattr(response, "close", None):
-                    close()
-            answer = "".join(parts).strip()
-
+                        query.check_cancelled()
+        finally:
+            if close := getattr(response, "close", None):
+                close()
+        query.check_cancelled()
+        answer = "".join(parts).strip()
+        if calls:
+            if not self.supports_tools or reason == "length":
+                raise ValueError("Unexpected or truncated tool request.")
+            return Message(role="assistant", content=answer, tool_calls=calls)
         if not answer:
             raise ValueError(f"Ollama returned an empty reply for {self.model}.")
         if reason == "length":
