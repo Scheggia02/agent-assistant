@@ -3,7 +3,7 @@
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from enum import StrEnum
 
@@ -96,7 +96,7 @@ class Terminal:
 
     @classmethod
     @contextmanager
-    def status(cls, message: str) -> Iterator[None]:
+    def status(cls, message: str) -> Generator[None]:
         if message == AssistantState.THINKING:
             message = "- Agent is thinking..."
         elif message == AssistantState.TRANSCRIBING:

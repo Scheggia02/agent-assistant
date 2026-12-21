@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from threading import Event
 
@@ -23,6 +23,7 @@ class LlmQueryData:
     stop_event: Event | None = None
 
     def check_cancelled(self) -> None:
+        """Trigger an interrupt event if set once llm has answered."""
         if self.stop_event and self.stop_event.is_set():
             raise ReplyInterrupted
 
@@ -105,10 +106,13 @@ class OllamaClient:
 
     def chat(self, query: LlmQueryData) -> str | Message:
         query.check_cancelled()
+        
         if not self.model:
             raise ValueError("Choose an installed chat model with /model <name> first.")
+            
         # An interrupted request can still leave a runner loaded on the server.
         self._used = True
+        
         try:
             return self._request_reply(query)
         except ReadTimeout as error:
@@ -118,7 +122,8 @@ class OllamaClient:
             ) from error
 
     def _request_reply(self, query: LlmQueryData) -> str | Message:
-        response = self.client.chat(
+        
+        response: Iterator[ChatResponse] | ChatResponse = self.client.chat(
             model=self.model,
             messages=query.messages,
             think=self.thinking_enabled if self.supports_thinking else None,
@@ -134,6 +139,7 @@ class OllamaClient:
         try:
             for chunk in chunks:
                 query.check_cancelled()
+                
                 reason = chunk.done_reason
                 calls.extend(chunk.message.tool_calls or ())
                 if text := chunk.message.content:
@@ -141,10 +147,17 @@ class OllamaClient:
                     if query.on_text_event:
                         query.on_text_event(text)
                         query.check_cancelled()
+
+                #print("Input tokens:", chunk.prompt_eval_count)
+                #print("Output tokens:", chunk.eval_count)
+                
         finally:
             if close := getattr(response, "close", None):
                 close()
+
+        # Check if the user or else canceled the operation 
         query.check_cancelled()
+
         answer = "".join(parts).strip()
         if calls:
             if not self.supports_tools or reason == "length":

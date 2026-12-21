@@ -42,7 +42,6 @@ def store_prompt(prompt_list: list[dict[str, str]], role: str, content: str) -> 
         }
     )
 
-
 class Conversation:
     """Keep complete exchanges within the active model’s context budget."""
 
@@ -63,6 +62,7 @@ class Conversation:
         # Keep the system message and current question, then fit the newest
         # complete exchanges. Do not change history if the request fails.
         system = self.system_prompts
+        
         remaining = (
             model_options(self.llm.model, self.llm.thinking_enabled)["num_ctx"]
             - REPLY_RESERVE_TOKENS
@@ -93,9 +93,13 @@ class Conversation:
 
     def _answer(self, query: LlmQueryData, user: UserQueryData) -> str:
         """Return authoritative results directly for the two single-step tools."""
+
+        # Check it was not canceled already
         query.check_cancelled()
+
         command, *args = user.text.strip().split(maxsplit=1) or [""]
         prefix = ""
+        
         if command.lower() in COMMANDS:
             name = COMMANDS[command.lower()]
             arguments = {"expression": args[0]} if args else {}
@@ -103,24 +107,33 @@ class Conversation:
             reply = self.llm.chat(query)
             if isinstance(reply, str):
                 return reply
+                
             calls = reply.tool_calls or ()
             if len(calls) != 1:
                 raise ValueError("Ask for one tool operation at a time.")
+
+            # Gather tool info
             name = calls[0].function.name
             arguments = calls[0].function.arguments
             if reply.content:
                 prefix = reply.content + "\n"
+
+        # Check again cancelled after sending the query
         query.check_cancelled()
         if user.on_tool:
             user.on_tool()
-        query.check_cancelled()
+
         try:
             result = execute(name, arguments)
         except ValueError as error:
             result = f"Tool error: {error}"
+
+        # Check again canceled event after tool job is done
         query.check_cancelled()
+        
         if query.on_text_event:
             query.on_text_event(("\n" if prefix else "") + result)
+            
         return prefix + result
 
     def set_system_prompt(self, prompt: str) -> None:

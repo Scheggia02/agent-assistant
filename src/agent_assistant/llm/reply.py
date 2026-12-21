@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -36,8 +36,10 @@ class Reply:
     def run(self) -> str:
         if self.stop and self.stop.is_set():
             return ""
+            
         # Typed turns release the prompt while playback continues.
         playback = self.speech.play(background=self.stop is None) if self.speech else nullcontext()
+        
         try:
             with playback, self.output.status(AssistantState.THINKING):
                 query = UserQueryData(
@@ -49,16 +51,20 @@ class Reply:
                 answer = self.conversation.ask(query)
                 if not self._started:
                     self.receive(answer)  # Some backends only return a final answer.
-                self.output.separator()
+
+                self.output.separator() # Print a terminal separator
                 return answer
+                
         except ReplyInterrupted:
             return ""
 
     def receive(self, text: str) -> None:
         if self.stop and self.stop.is_set():
             raise ReplyInterrupted
+            
         if self.speech:
             self.speech.write(text)
+            
         if not self._started:
             text = text.lstrip()
             if not text:
@@ -82,13 +88,14 @@ class SpeechStream:
     def write(self, text: str) -> None:
         if self.stop.is_set():
             return
+            
         *complete, self._pending = _BOUNDARY.split(self._pending + text)
         for sentence in complete:
             if sentence.strip():
                 self._sentences.put(sentence.strip())
 
     @contextmanager
-    def play(self, *, background: bool) -> Iterator[None]:
+    def play(self, *, background: bool) -> Generator[None]:
         task = self.worker.submit(self._synthesize)
         try:
             yield
@@ -124,5 +131,6 @@ class SpeechStream:
     def _render(self, sentence: str):
         if self.speaker.engine == "pocket":
             yield from self.speaker.pocket_parts(sentence)
+            
         elif (audio := self.speaker.render(sentence)) is not None:
             yield audio

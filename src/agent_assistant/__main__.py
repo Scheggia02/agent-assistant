@@ -17,7 +17,7 @@ def main() -> None:
     from agent_assistant.interfaces.cli import main as launch
     from agent_assistant.interfaces.terminal import Terminal
 
-    if not (args.overlay or args.gui):
+    if not (args.overlay or args.gui): #CLI MODE
         launch(output=Terminal(sounds=True))
         return
 
@@ -26,10 +26,10 @@ def main() -> None:
     except ImportError as error:
         parser.error(f"Install desktop support with uv sync --extra desktop. {error}")
 
+    # DESKTOP AND OVERLAY
     output = DesktopOutput()
     desktop = Desktop(output, compact=args.overlay)
     launch(run=desktop.run, output=output)
-
 
 if __name__ == "__main__":
     main()
