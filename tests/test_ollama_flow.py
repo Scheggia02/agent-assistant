@@ -146,9 +146,8 @@ class OllamaFlowTests(unittest.TestCase):
         self.assertEqual(request["model"], "bonsai-2:latest")
         self.assertEqual(request["options"], config.model_options("bonsai-2"))
         self.assertTrue(request["think"])
-        self.assertEqual(
-            [m["content"] for m in request["messages"]], ["Be concise.", "Hello", "OK", "Next"]
-        )
+        self.assertTrue(request["messages"][0]["content"].startswith("Be concise.\n\nCurrent date"))
+        self.assertEqual([m["content"] for m in request["messages"][1:]], ["Hello", "OK", "Next"])
         self.client.return_value.__enter__.return_value.generate.assert_called_once_with(
             model="test-model", keep_alive=0, stream=False
         )
@@ -270,10 +269,12 @@ class OllamaFlowTests(unittest.TestCase):
         self.assertIs(caught.exception, error)
         self.assertEqual(self.conversation.history, history)
         self.assertEqual(self.conversation.ask("Retry"), "Second answer")
+        messages = self.chat.call_args.kwargs["messages"]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertTrue(messages[0]["content"].startswith("Be concise.\n\nCurrent date"))
         self.assertEqual(
-            self.chat.call_args.kwargs["messages"],
+            messages[1:],
             [
-                {"role": "system", "content": "Be concise."},
                 *history,
                 {"role": "user", "content": "Retry"},
             ],

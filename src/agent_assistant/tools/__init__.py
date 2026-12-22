@@ -12,8 +12,10 @@ from agent_assistant.tools.file_operations_tool import (
     write_file,
 )
 from agent_assistant.tools.time_tool import get_current_time
+from agent_assistant.tools.web_search_tool import MAX_QUERY, search_web
 
 TOOLS_DISPATCH = {
+    "search_web": search_web,
     "get_current_time": get_current_time,
     "read_file": read_file,
     "write_file": write_file,
@@ -26,6 +28,22 @@ TOOLS_DISPATCH = {
 }
 
 TOOLS_SCHEMA = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": (
+                "Search the public web for current facts, news or explicit online lookups. "
+                "Send only a short public query. Never include secrets or local file contents."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY}},
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    },
     {
         "type": "function",
         "function": {

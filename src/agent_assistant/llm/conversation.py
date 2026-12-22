@@ -3,21 +3,24 @@ import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from threading import Event
 from typing import Any
 
-from agent_assistant.config import REPLY_RESERVE_TOKENS, model_options
+from agent_assistant.config import REPLY_RESERVE_TOKENS, SEARCH_MAX_ROUNDS, model_options
 from agent_assistant.interfaces.output import Output
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm import check_cancelled
 from agent_assistant.llm.ollama_client import OllamaClient
-from agent_assistant.tools import PROTECTED_TOOLS, execute_tool
-from agent_assistant.tools.time_tool import clock_answer
+from agent_assistant.tools import PROTECTED_TOOLS, TOOLS_SCHEMA, execute_tool
+from agent_assistant.tools.time_tool import APP_TIMEZONE, clock_answer
+from agent_assistant.tools.web_search_tool import search_query
 
 # Allow for role markers and the model's chat template on each message.
 MESSAGE_OVERHEAD = 16
 WORD_CHARS_PER_TOKEN = 4
 MAX_TOOL_ROUNDS = 8
+WEB_TOOLS = [tool for tool in TOOLS_SCHEMA if tool["function"]["name"] == "search_web"]
 _TOKEN_PARTS = re.compile(r"[a-zA-Z]+|[^ \t]")
 
 
@@ -107,20 +110,58 @@ class Conversation:
         on_text: Callable[[str], None] | None,
         stop: Event | None,
     ) -> str:
+        question = prompt_messages[-1]["content"]
+        used_workspace = False
+        queries: list[str] = []
+        sources: dict[str, str] = {}
         for _ in range(MAX_TOOL_ROUNDS):
             check_cancelled(stop)
-            response_dict = self.llm.chat(prompt_messages, on_text=on_text, stop=stop)
+            if queries:
+                # After a search, offer only search until the final answer is due.
+                tools = WEB_TOOLS if len(queries) < SEARCH_MAX_ROUNDS else None
+                response_dict = self.llm.chat(
+                    prompt_messages, on_text=on_text, stop=stop, tools=tools
+                )
+            else:
+                response_dict = self.llm.chat(prompt_messages, on_text=on_text, stop=stop)
+
+            check_cancelled(stop)
             tool_calls = response_dict["tool_calls"]
             if not tool_calls:
+                if sources:
+                    links = [f"{title} — {url}" for url, title in sources.items()]
+                    self.output.write("\n\nWeb sources\n" + "\n".join(links))
                 return response_dict["content"]
 
-            # Append the assistant message before tool results.
+            # Reject mixed actions even if the model ignores the advertised tools.
+            searching = any(call.function.name == "search_web" for call in tool_calls)
+            if queries and not searching:
+                return "Workspace actions require a separate request after a web search."
             prompt_messages.append(response_dict["assistant_message"])
+            if searching:
+                if used_workspace or len(tool_calls) != 1:
+                    return "Please ask for the web search separately from other actions."
+                if len(queries) >= SEARCH_MAX_ROUNDS:
+                    return "I reached the search limit for this question."
+
+                args = dict(tool_calls[0].function.arguments or {})
+                try:
+                    result = self._search_round(question, args, queries, sources)
+                except (ValueError, TypeError) as error:
+                    return str(error)
+                if not sources and len(queries) >= SEARCH_MAX_ROUNDS:
+                    return "I couldn't find usable web results for that question."
+                prompt_messages.append(
+                    {"role": "tool", "tool_name": "search_web", "content": result}
+                )
+                continue
 
             for call in tool_calls:
                 check_cancelled(stop)
                 name = call.function.name
                 args = dict(call.function.arguments or {})
+                if name != "get_current_time":
+                    used_workspace = True
                 if name in PROTECTED_TOOLS:
                     return self._request_confirmation(name, args, on_text, stop)
 
@@ -128,6 +169,35 @@ class Conversation:
                 prompt_messages.append({"role": "tool", "tool_name": name, "content": tool_res})
 
         raise RuntimeError(f"Exceeded maximum tool rounds ({MAX_TOOL_ROUNDS}).")
+
+    def _search_round(
+        self, question: str, args: dict[str, Any], queries: list[str], sources: dict[str, str]
+    ) -> str:
+        """Keep URLs for display and send only fresh snippets back to the model."""
+        query = search_query(question, args.get("query", ""))
+        key = query.casefold()
+        # A repeated request uses a round, but never sends a second network request.
+        repeated = key in queries
+        queries.append(key)
+        if repeated:
+            return "Query already searched. Answer from the evidence or use a different query."
+
+        self.output.tool_activity("Searching the web", query)
+        response = json.loads(execute_tool("search_web", {"query": query}))
+        results = response["results"]
+        raw = response["raw_count"]
+        self.output.tool_activity("Search results", f"{raw} raw, {len(results)} accepted")
+        snippets = []
+        for item in results:
+            if item["url"] not in sources:
+                sources[item["url"]] = item["title"]
+                snippets.append({"title": item["title"], "snippet": item["snippet"]})
+        if not snippets:
+            return (
+                "No new evidence. Try a different source, such as the official site "
+                "or release notes. Omit unrequested years."
+            )
+        return json.dumps(snippets, ensure_ascii=False)
 
     def _request_confirmation(
         self,
@@ -174,10 +244,13 @@ class Conversation:
 
     def _build_messages(self, text: str) -> list[dict[str, Any]]:
         """Always keep the system prompt and question, then fit the newest complete pairs."""
+        # Refresh the local date each turn without modifying the saved persona.
+        today = datetime.now(APP_TIMEZONE).date()
+        prompt = f"{self.system_prompt}\n\nCurrent date ({APP_TIMEZONE}): {today}"
         remaining = (
             model_options(self.llm.model, self.llm.thinking_enabled)["num_ctx"]
             - REPLY_RESERVE_TOKENS
-            - estimated_tokens(self.system_prompt)
+            - estimated_tokens(prompt)
             - estimated_tokens(text)
         )
         start = len(self.history)
@@ -190,7 +263,7 @@ class Conversation:
             start -= 2
 
         return [
-            {"role": "system", "content": self.system_prompt},
+            {"role": "system", "content": prompt},
             *self.history[start:],
             {"role": "user", "content": text},
         ]

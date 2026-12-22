@@ -48,7 +48,9 @@ class PersonaTests(unittest.TestCase):
     def test_switch_preserves_history_and_reset_preserves_persona(self):
         self.commands("remember this", "/persona TARS", "next", "/persona iris", "/reset")
         messages = self.llm.chat.call_args.args[0]
-        self.assertEqual(messages[0]["content"], system_prompt("tars"))
+        self.assertTrue(
+            messages[0]["content"].startswith(system_prompt("tars") + "\n\nCurrent date")
+        )
         self.assertEqual([m["content"] for m in messages[1:]], ["remember this", "Done", "next"])
         self.assertEqual(self.chat.system_prompt, system_prompt("iris"))
         self.assertEqual(self.chat.history, [])

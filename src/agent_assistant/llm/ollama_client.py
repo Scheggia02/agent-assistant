@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from threading import Event
 from typing import Any
 
@@ -103,6 +103,7 @@ class OllamaClient:
         *,
         on_text: Callable[[str], None] | None = None,
         stop: Event | None = None,
+        tools: Sequence[dict[str, Any]] | None = TOOLS_SCHEMA,
     ) -> dict[str, Any]:
         check_cancelled(stop)
 
@@ -113,7 +114,7 @@ class OllamaClient:
         self._used = True
 
         try:
-            return self._request_reply(messages, on_text, stop)
+            return self._request_reply(messages, on_text, stop, tools)
         except ReadTimeout as error:
             raise ConnectionError(
                 f"No data from {self.model} for {OLLAMA_TIMEOUT_SECONDS}s. "
@@ -125,12 +126,13 @@ class OllamaClient:
         messages: list[dict[str, Any]],
         on_text: Callable[[str], None] | None,
         stop: Event | None,
+        tools: Sequence[dict[str, Any]] | None,
     ) -> dict[str, Any]:
         response: Iterator[ChatResponse] | ChatResponse = self.client.chat(
             model=self.model,
             messages=messages,
             keep_alive=OLLAMA_KEEP_ALIVE_TIME,
-            tools=TOOLS_SCHEMA if "tools" in self.capabilities else None,
+            tools=tools if "tools" in self.capabilities else None,
             think=self.thinking_enabled if self.supports_thinking else None,
             stream=on_text is not None,
             options=model_options(self.model, self.thinking_enabled),

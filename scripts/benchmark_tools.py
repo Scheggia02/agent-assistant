@@ -9,6 +9,8 @@ from agent_assistant.llm.ollama_client import OllamaClient
 from agent_assistant.tools.time_tool import clock_answer
 
 CASES = (
+    ("Search the web for the latest AMD processor announcements.", "search_web"),
+    ("What is the latest stable Python release?", "search_web"),
     ("What time is it?", "get_current_time"),
     ("What's today's date?", "get_current_time"),
     ("What day of the week is it?", "get_current_time"),

@@ -106,6 +106,38 @@ models. The benchmark scores tool names only and never executes actions.
 uv run python scripts/benchmark_tools.py qwen3.5:4b qwen3.5:9b
 ```
 
+## Web search
+
+Ask a tool-capable local model “Search the web for the latest AMD processor
+announcements.” No account or API key is required.
+
+Web search is enabled by default. For current information, your local model
+can send a search query to Yahoo through DDGS. The query may include
+details from your conversation. To disable web search, launch with the
+following setting.
+
+```sh
+WEB_SEARCH_ENABLED=0 uv run python -m agent_assistant
+```
+
+Each turn includes the current date in Europe/Rome. For questions about the
+latest information, the assistant strips standalone years added by the model
+unless you included a year in your question.
+
+The assistant shows each query and retrieves up to five snippets. **Raw**
+counts matches returned by DDGS. **Accepted** counts those with a usable
+web link and a nonempty snippet, before duplicate links are removed.
+Zero raw results can also mean DDGS could not parse the provider's page.
+Timeouts and rate limits are reported separately when DDGS identifies them.
+
+The model can refine its query up to three rounds total. Repeated queries
+count toward the limit without contacting Yahoo again. The terminal and chat
+show source links separately. Open chat from the overlay to review them.
+Search never opens the linked pages. Ask for workspace changes separately.
+
+To tune search, edit `SEARCH_BACKEND`, `SEARCH_MAX_RESULTS`, `SEARCH_MAX_ROUNDS`
+or `SEARCH_TIMEOUT` (seconds per request) in [config.py](src/agent_assistant/config.py).
+
 ## How it works
 
 Startup checks which local Ollama models can answer. A question starts

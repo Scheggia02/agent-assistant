@@ -25,6 +25,7 @@ dependencies = [
     "torch==2.16.0",
     "tokenizers==0.22.2",
     "pedalboard>=0.9.26",
+    "ddgs>=9.16.1",
 ]
 
 [project.optional-dependencies]

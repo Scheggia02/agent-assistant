@@ -28,9 +28,11 @@ class LongReplyTests(unittest.TestCase):
 
         self.assertEqual(conversation.history, history)
         conversation.ask("retry")
+        messages = llm.chat.call_args.args[0]
+        self.assertTrue(messages[0]["content"].startswith("persona\n\nCurrent date"))
         self.assertEqual(
-            [m["content"] for m in llm.chat.call_args.args[0]],
-            ["persona", "recent question", "recent answer", "retry"],
+            [m["content"] for m in messages[1:]],
+            ["recent question", "recent answer", "retry"],
         )
         self.assertEqual(
             [m["content"] for m in conversation.history],
