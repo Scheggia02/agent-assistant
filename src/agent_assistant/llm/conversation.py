@@ -1,6 +1,5 @@
 import json
 import re
-import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -72,6 +71,7 @@ class Conversation:
     ) -> str:
         """Answer one turn and save it only if it completes without interruption."""
         check_cancelled(stop)
+        
         # Keep one-use approval codes out of future model requests.
         is_confirmation = text.strip().partition(" ")[0] == "/confirm"
         messages = self._build_messages("Confirm pending action" if is_confirmation else text)
@@ -94,12 +94,13 @@ class Conversation:
         self._pending = None
 
         command = text.strip()
-        if command == "/cancel":
+        if command in {"/cancel", "cancel"}:
             return "Pending action cancelled." if pending else "No pending action."
 
-        if command.partition(" ")[0] == "/confirm":
+        if command.partition(" ")[0] in {"/confirm", "confirm"}:
             if not typed or pending is None or command != pending.command:
                 return "No matching typed confirmation. No action taken."
+                
             return self._run_tool(pending.name, pending.arguments, confirmed=True)
 
         return clock_answer(text)
@@ -129,8 +130,8 @@ class Conversation:
             tool_calls = response_dict["tool_calls"]
             if not tool_calls:
                 if sources:
-                    links = [f"{title} — {url}" for url, title in sources.items()]
-                    self.output.write("\n\nWeb sources\n" + "\n".join(links))
+                    links = [f"- {title[:30]}... — {url[:60]}..." for url, title in sources.items()]
+                    self.output.write_secondary_activity("\n\nWeb sources:\n" + "\n".join(links))
                 return response_dict["content"]
 
             # Reject mixed actions even if the model ignores the advertised tools.
@@ -208,24 +209,30 @@ class Conversation:
     ) -> str:
         """Speak the question, keeping the approval code and replacement text on screen."""
         path = json.dumps(args.get("path", args.get("source")), ensure_ascii=False)
+        
         if name == "move_file":
             destination = json.dumps(args.get("destination"), ensure_ascii=False)
             question = f"Shall I move {path} to {destination}?"
             details = f"Move {path}\nTo {destination}"
+            
         elif name == "write_file":
             question = f"Shall I replace the contents of {path}?"
             content = args.get("content")
             if not isinstance(content, str):
                 return "The replacement text is missing or invalid. No action taken."
             details = f"Replace {path} with {len(content)} characters\n{content}"
-        else:
+            
+        elif name == "delete_file": 
             question = f"Shall I permanently delete {path}?"
             details = f"Permanently delete {path}\nThis cannot be undone."
+        else:
+            return f"Tool execution request failed: {name}"
 
         if on_text:
             on_text("\n" + question)
+            
         check_cancelled(stop)
-        command = f"/confirm {secrets.token_hex(4)}"
+        command = "/confirm"
         self._pending = _PendingAction(command, name, args)
         self.output.confirmation(command, details)
         return question

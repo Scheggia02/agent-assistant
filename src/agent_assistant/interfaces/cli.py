@@ -10,11 +10,11 @@ from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
 from agent_assistant.application import Application
-from agent_assistant.audio.recorder import Recording
+from agent_assistant.audio.recorder import Recording, input_devices
 from agent_assistant.config import OLLAMA_HOST, PERSONAS
 from agent_assistant.interfaces.input_resolver import InputType, resolve_input
 from agent_assistant.interfaces.output import Output
-from agent_assistant.interfaces.terminal import _BOLD, Terminal
+from agent_assistant.interfaces.terminal import _BLUE, _BOLD, _WHITE, Terminal
 from agent_assistant.preferences import PREFERENCES_PATH
 from agent_assistant.tools import TOOLS_SCHEMA
 
@@ -99,6 +99,21 @@ def run_console(app: Application) -> None:
             case InputType.MICROPHONE:
                 try:
                     app.microphone(arg)
+                    if not arg: # Print mics
+                        devices = input_devices()
+                        if not devices:
+                            print("No microphone inputs available.")
+                            continue
+                
+                        mic = app.audio_recorder
+                        for device, name in devices.items():
+                            if mic.device == device:
+                                print(f"{Terminal.highlight_text(f'* {device}  {name}')}")
+                            else:
+                                print(f"  {device}  {name}")
+        
+                    continue
+                    
                 except (ValueError, OSError, OverflowError, sd.PortAudioError) as error:
                     print(f"Cannot select microphone. {error}")
 
@@ -124,7 +139,7 @@ def run_console(app: Application) -> None:
                 _pick_llm_model(app, arg)
 
             case InputType.TOOLS:
-                print("Available Model Tools:")
+                print(f"{Terminal.highlight_text('-> AVAILABLE MODEL TOOLS <-')}\n")
                 for tool in TOOLS_SCHEMA:
                     func = tool["function"]
                     print(f"- {Terminal.style_text(func['name'], _BOLD)}: {func['description']}\n")
@@ -138,18 +153,24 @@ def run_console(app: Application) -> None:
 
             case InputType.HELP:
                 model = app.conversation.llm.model or "none selected"
-                print(f"Ollama model: {model} | Host: {OLLAMA_HOST}")
-                print(_highlight_commands(_HELP))
+                print(f"{Terminal.highlight_text('-> INFO <-')}")
+                print(f"Ollama model: {Terminal.highlight_text(model)} ", end="")
+                print(f"Host: {Terminal.highlight_text(OLLAMA_HOST)}.")
+                print(f"\n{Terminal.highlight_text('-> KEY BINDINGS <-')}")
+                print(f"{Terminal.highlight_text('Enter')} to send the current prompt.")
+                print(f"{Terminal.highlight_text('Ctrl+C')} to cancel the terminal app.")
+                print(f"\n{Terminal.highlight_text('-> COMMANDS <-')}")
+                print(Terminal.highlight_commands(_HELP))
 
 
-_HELP = """- /mic to list inputs, /mic <id or name> to select one.
-- /v, /voice or /talk to record. Enter to send, Ctrl+C to cancel.
+_HELP = """- /mic to list inputs, /mic [id or name] to select one.
+- /voice or /talk to record. 
 - /wake for the wake phrase.
 - /live for continuous conversation.
 - /mute to stop hands-free listening.
 - /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.
 - /think [on|off] for thinking mode.
-- /model [model_name] to list installed models or switch models.
+- /model to list installed models. /model [model_name] to switch models.
 - /tools to list the available model tools connected.
 - /persona to choose a personality.
 - /reset to clear chat.
@@ -223,21 +244,13 @@ def _pick_llm_model(app: Application, name: str) -> None:
         print("No models installed in Ollama. Run 'ollama pull <name>', then /model <name>.")
 
     for model in models:
-        marker = "*" if llm.is_current_model(model) else " "
-        print(f"{marker} /model {model}")
-
-
-def _highlight_commands(content: str, command_start_symbol: str = "/") -> str:
-    return_str = content
-    command_start_idx: int | None = None
-    for i, char in enumerate(content):
-        if char == "/":
-            command_start_idx = i
-        if command_start_idx is not None and char == " ":
-            command_str = content[command_start_idx:i]
-            return_str = return_str.replace(command_str, Terminal.style_text(command_str, _BOLD))
-    return return_str
-
+        if llm.is_current_model(model):
+            print(f"{Terminal.highlight_text('*/model', _BLUE)} ", end="")
+            print(f"{Terminal.highlight_text(model, _WHITE)}")
+            continue
+            
+        print(f"{Terminal.highlight_text(' /model', _BLUE)} ", end="")
+        print(f"{model}")
 
 if __name__ == "__main__":
     main()

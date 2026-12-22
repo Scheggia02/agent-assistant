@@ -351,14 +351,9 @@ class Application:
         mic = self.audio_recorder
         if not query:
             if not devices:
-                print("No microphone inputs available.")
                 return
 
             self.prepare_microphone(devices)
-            for device, name in devices.items():
-                marker = "*" if mic.device == device else " "
-                print(f"{marker} {device}  {name}")
-
             return
 
         device = self._checked_device(devices, query)
@@ -372,7 +367,7 @@ class Application:
             listener.start()
 
         self.remember(microphone=device, microphone_name=devices[device])
-        print(f"Mic {device} — {devices[device]}")
+        print(f"Selected: Mic {device} — {devices[device]}")
 
     def start_wake(self) -> None:
         self.prepare_microphone()

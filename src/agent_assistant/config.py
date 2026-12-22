@@ -19,10 +19,12 @@ DEFAULT_THINKING = False
 DEFAULT_TTS_ENABLED = False
 OLLAMA_KEEP_ALIVE_TIME = "5m"
 OLLAMA_TIMEOUT_SECONDS = 120  # Maximum idle time between network reads.
+
+#Online search settings
 SEARCH_BACKEND = "yahoo"
-SEARCH_MAX_RESULTS = 5
-SEARCH_MAX_ROUNDS = 3
-SEARCH_TIMEOUT = 10  # Seconds per provider request.
+SEARCH_MAX_RESULTS = 10
+SEARCH_MAX_ROUNDS = 10
+SEARCH_TIMEOUT = 15  # Seconds per provider request.
 
 OLLAMA_OPTIONS = {"num_ctx": 4096, "num_thread": CPU_THREADS}
 REPLY_RESERVE_TOKENS = 2048
