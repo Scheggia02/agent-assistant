@@ -57,6 +57,8 @@ class Conversation:
             # Append the assistant message before tool results
             prompt_messages.append(response_dict["assistant_message"])
 
+            print()
+
             # Execute the requested tools
             for call in tool_calls:
                 check_cancelled(stop)
@@ -66,7 +68,7 @@ class Conversation:
 
                 print(
                     Terminal.style_text(
-                        f"- Calling tool: {name}, Arguments: {str(args)[:20] + '...'}", _GRAY
+                        f"- Calling tool: {name}, Arguments: {str(args)[:40] + '...'}", _GRAY
                     )
                 )
                 try:
@@ -77,6 +79,8 @@ class Conversation:
                 prompt_messages.append(
                     {"role": "tool", "tool_name": name, "content": str(tool_res)}
                 )
+            if tool_calls:
+                print()  # A line of space from the llm response
 
         else:
             raise RuntimeError(f"Exceeded maximum tool rounds ({MAX_TOOL_ROUNDS}).")

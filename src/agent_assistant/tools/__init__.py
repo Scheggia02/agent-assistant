@@ -1,7 +1,16 @@
 import json
 from typing import Any
 
-from agent_assistant.tools.file_operations_tool import create_file, read_file, write_file
+from agent_assistant.tools.file_operations_tool import (
+    create_directory,
+    create_file,
+    delete_file,
+    list_files,
+    move_file,
+    read_file,
+    search_files,
+    write_file,
+)
 from agent_assistant.tools.time_tool import get_current_time
 
 TOOLS_DISPATCH = {
@@ -9,6 +18,11 @@ TOOLS_DISPATCH = {
     "read_file": read_file,
     "write_file": write_file,
     "create_file": create_file,
+    "list_files": list_files,
+    "move_file": move_file,
+    "delete_file": delete_file,
+    "create_directory": create_directory,
+    "search_files": search_files,
 }
 
 TOOLS_SCHEMA = [
@@ -17,8 +31,8 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "get_current_time",
             "description": (
-                "Get the current local date and time.",
-                "Use when the user asks about the current time, date, or day.",
+                "Get the current local date and time."
+                "Use when the user asks about the current time, date, or day."
             ),
             "parameters": {"type": "object", "properties": {}},
         },
@@ -28,8 +42,8 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "read_file",
             "description": (
-                "Read an existing file.",
-                "Use when the user asks to read, inspect, or retrieve information from a file.",
+                "Read an existing file."
+                "Use when the user asks to read, inspect, or retrieve information from a file."
             ),
             "parameters": {
                 "type": "object",
@@ -78,9 +92,9 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "write_file",
             "description": (
-                "Replace the contents of an EXISTING file.",
-                "Use when the user asks to modify, update, or rewrite an existing file. ",
-                "Never use to create new files.",
+                "Replace the contents of an EXISTING file."
+                "Use when the user asks to modify, update, or rewrite an existing file. "
+                "Never use to create new files."
             ),
             "parameters": {
                 "type": "object",
@@ -95,6 +109,109 @@ TOOLS_SCHEMA = [
                     "content": {"type": "string", "description": "Complete replacement content."},
                 },
                 "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_files",
+            "description": (
+                "List files and directories in a workspace folder. "
+                "Use when the user asks what files exist, wants to "
+                "browse a folder, or inspect workspace contents. "
+                "Defaults to the workspace root."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative directory path. Defaults to '.'.",
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "move_file",
+            "description": (
+                "Move or rename an existing file to another location "
+                "inside the workspace. Does not overwrite existing files."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "Relative path of the existing file.",
+                    },
+                    "destination": {"type": "string", "description": "New relative file path."},
+                },
+                "required": ["source", "destination"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_file",
+            "description": (
+                "Permanently delete an existing file from the workspace. "
+                "Use only when the user explicitly requests deletion."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path of the file to delete.",
+                    }
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_directory",
+            "description": (
+                "Create a new directory inside the workspace. "
+                "Use when the user asks to create a folder."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the new directory."}
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": (
+                "Search recursively for files by filename pattern "
+                "inside a workspace directory. Supports patterns "
+                "such as '*.md' or '*.py'."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Directory to search. Defaults to '.'.",
+                    },
+                    "pattern": {
+                        "type": "string",
+                        "description": "Filename pattern, e.g. '*.md'. Defaults to '*'.",
+                    },
+                },
             },
         },
     },

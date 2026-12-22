@@ -51,6 +51,9 @@ assets/models/
 *.safetensors
 *.gguf
 
+# Model local workspace folder
+.workspace/
+
 # Generated audio (keep source audio fixtures under tests/fixtures if needed)
 generated_audio/
 
