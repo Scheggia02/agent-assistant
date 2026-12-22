@@ -27,6 +27,7 @@ class Reply:
 
     conversation: Conversation
     question: str
+    typed: bool = False
     assistant_name: str = "Assistant"
     stop: Event | None = None
     background_audio: bool = False
@@ -45,7 +46,9 @@ class Reply:
 
         try:
             with playback, self.output.status(AssistantState.THINKING):
-                answer = self.conversation.ask(self.question, on_text=self.receive, stop=self.stop)
+                answer = self.conversation.ask(
+                    self.question, on_text=self.receive, stop=self.stop, typed=self.typed
+                )
                 if not self._started:
                     self.receive(answer)  # Some backends only return a final answer.
 

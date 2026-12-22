@@ -19,7 +19,7 @@ class ReplyPlaybackTests(unittest.TestCase):
         speaker = Mock(playback=PlaybackReference())
         conversation = Mock()
 
-        def respond(text, *, on_text, stop):
+        def respond(text, *, on_text, stop, typed=False):
             on_text("First. Second. ")
             return "First. Second."
 

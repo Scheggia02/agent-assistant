@@ -98,8 +98,10 @@ class DesktopOutput:
         self.events.put(("user", text, ""))
 
     def tool_activity(self, name: str, detail: str = "") -> None:
-        """Display a future tool's public name and summary without executing it."""
         self.events.put(("tool", name, detail))
+
+    def confirmation(self, command: str, details: str) -> None:
+        self.events.put(("confirmation", command, details))
 
     def error(self, message: str) -> None:
         self.events.put(("error", message, ""))
@@ -119,6 +121,7 @@ class Desktop:
         self.compact = compact
         self.settings: Future[None] | None = None
         self.completed: Future | None = None
+        self.confirm_command: str | None = None
         self.muted = False
         self.last_state: State | None = None
         self._new_request()
@@ -164,6 +167,10 @@ class Desktop:
         chat.close_requested.connect(lambda: self._show(True))
         QShortcut(QKeySequence("Esc"), chat, self._stop)
         QShortcut(QKeySequence("Ctrl+Q"), chat, self._quit)
+
+        for panel in (chat.confirmation, overlay.confirmation):
+            panel.approve.clicked.connect(lambda: self._decide(True))
+            panel.reject.clicked.connect(lambda: self._decide(False))
 
         # Both push-to-talk buttons drive the same recording.
         for mic in (chat.mic, overlay.mic_button):
@@ -282,6 +289,7 @@ class Desktop:
         self.app.reset_chat()
         self._new_request()
         self.chat.history.clear()
+        self._poll()
 
     def _press(self) -> None:
         self._new_request()
@@ -300,11 +308,24 @@ class Desktop:
         self.hold.release(send=False)
         self._poll()
 
+    def _decide(self, approve: bool) -> None:
+        """Submit the displayed decision once through the same worker as typed input."""
+        command = self.confirm_command
+        if not command or command != self.app.conversation.pending_command:
+            return
+
+        self.confirm_command = None
+        self.chat.append("Approve" if approve else "Reject", label="You")
+        self._new_request()
+        self.app.submit_text(command if approve else "/cancel")
+        self._poll()
+
     def _send(self) -> None:
         text = self.chat.entry.text().strip()
         if not text or self.chat.busy:
             return
 
+        self.confirm_command = None
         self.chat.entry.clear()
         self.chat.append(text, label="You")
         self._new_request(text)
@@ -335,6 +356,11 @@ class Desktop:
             elif kind == "tool":
                 self.phase = State.EXECUTING_TOOL
                 self.title, self.detail = text, _preview(extra)
+                self.chat.append(extra or text, label=f"Tool · {text}" if extra else "Tool")
+            elif kind == "confirmation":
+                self.confirm_command = text
+                for panel in (self.chat.confirmation, self.overlay.confirmation):
+                    panel.details.setPlainText(extra)
             elif kind == "assistant":
                 self.chat.append("", label=text)
                 self.phase = State.REPLYING
@@ -344,6 +370,9 @@ class Desktop:
             elif kind == "error":
                 self._error(text, title=extra)
             elif kind == "text":
+                if self.phase == State.EXECUTING_TOOL:
+                    self.chat.append("", label=PERSONAS[self.app.persona].name)
+                    self.phase = State.REPLYING
                 self.chat.append(text)
                 self.opening = (self.opening + text)[: 2 * LIVE_CHARS]
                 self.latest = (self.latest + text)[-2 * LIVE_CHARS :]
@@ -356,6 +385,9 @@ class Desktop:
         now = monotonic()
         listener = self.app.wake_listener
         playback = self.app.speech_synthesizer.playback
+
+        if self.confirm_command:
+            return State.AWAITING_CONFIRMATION, 0.0
 
         level = self.hold.recording.level if self.hold.active else listener.recording_level
         if level is not None:
@@ -435,7 +467,11 @@ class Desktop:
     def _poll(self) -> None:
         """Update both views without waiting for the worker or the audio callback."""
         self._collect_updates()
+        # A reset or another turn invalidates the displayed decision in both views.
+        if self.confirm_command != self.app.conversation.pending_command:
+            self.confirm_command = None
         state, level = self._activity()
+        self.chat.confirmation.setVisible(state == State.AWAITING_CONFIRMATION)
         switching = self.settings is not None
         self.chat.set_activity(busy=self._busy(), switching=switching, recording=self.hold.active)
         self.overlay.mic_button.setEnabled(not switching)

@@ -125,8 +125,12 @@ class Terminal:
             print(f"Audio cues unavailable. {error}")
 
     def tool_activity(self, name: str, detail: str = "") -> None:
-        if self._visible:
-            print(_ERASE + self.style_text(name, _GRAY), end="", flush=True)
+        self.clear_status()
+        print(self.style_text(f"- {name} {detail}".rstrip(), _GRAY), flush=True)
+
+    def confirmation(self, command: str, details: str) -> None:
+        """Show review details only on screen, outside the speech stream."""
+        self.write(f"\n{details}\nType {command} to approve or /cancel to reject.")
 
     def error(self, message: str) -> None:
         self.clear_status()

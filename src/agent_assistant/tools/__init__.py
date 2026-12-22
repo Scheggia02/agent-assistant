@@ -31,8 +31,8 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "get_current_time",
             "description": (
-                "Get the current local date and time."
-                "Use when the user asks about the current time, date, or day."
+                "Read the live Europe/Rome clock and calendar. "
+                "Use for today's date, weekday, time now, or a reference for relative dates."
             ),
             "parameters": {"type": "object", "properties": {}},
         },
@@ -42,7 +42,7 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "read_file",
             "description": (
-                "Read an existing file."
+                "Read the text of one existing file. "
                 "Use when the user asks to read, inspect, or retrieve information from a file."
             ),
             "parameters": {
@@ -50,7 +50,7 @@ TOOLS_SCHEMA = [
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": ("File path relative to the Jarvis workspace. "),
+                        "description": ("File path relative to the workspace. "),
                     }
                 },
                 "required": ["path"],
@@ -62,7 +62,7 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "create_file",
             "description": (
-                "Create a NEW file inside the Jarvis workspace. "
+                "Create a NEW file inside the workspace. "
                 "Use whenever the user asks to create, make, or save "
                 "a file. If the user only provides a filename and "
                 "no content, create an empty file. "
@@ -92,7 +92,7 @@ TOOLS_SCHEMA = [
         "function": {
             "name": "write_file",
             "description": (
-                "Replace the contents of an EXISTING file."
+                "Replace the contents of an EXISTING file after application confirmation. "
                 "Use when the user asks to modify, update, or rewrite an existing file. "
                 "Never use to create new files."
             ),
@@ -102,7 +102,7 @@ TOOLS_SCHEMA = [
                     "path": {
                         "type": "string",
                         "description": (
-                            "File path relative to the Jarvis workspace. "
+                            "File path relative to the workspace. "
                             "Use only the filename when saving in the current workspace. "
                         ),
                     },
@@ -139,7 +139,7 @@ TOOLS_SCHEMA = [
             "name": "move_file",
             "description": (
                 "Move or rename an existing file to another location "
-                "inside the workspace. Does not overwrite existing files."
+                "inside the workspace after confirmation. Never overwrite existing files."
             ),
             "parameters": {
                 "type": "object",
@@ -160,7 +160,7 @@ TOOLS_SCHEMA = [
             "name": "delete_file",
             "description": (
                 "Permanently delete an existing file from the workspace. "
-                "Use only when the user explicitly requests deletion."
+                "Requires an explicit deletion request and application confirmation."
             ),
             "parameters": {
                 "type": "object",
@@ -218,7 +218,14 @@ TOOLS_SCHEMA = [
 ]
 
 
-def execute_tool(func_name: str, func_args: dict[str, Any]) -> str:
+PROTECTED_TOOLS = frozenset({"delete_file", "write_file", "move_file"})
+
+
+def execute_tool(func_name: str, func_args: dict[str, Any], *, confirmed: bool = False) -> str:
+    """Keep application approval separate from model-supplied arguments."""
+    if func_name in PROTECTED_TOOLS and not confirmed:
+        raise PermissionError("Application confirmation required.")
+
     function = TOOLS_DISPATCH.get(func_name)
 
     if function is None:

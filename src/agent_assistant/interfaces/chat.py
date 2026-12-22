@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -84,6 +85,29 @@ def _char_format(color: str, pixel_size: int, *, bold: bool = False) -> QTextCha
     return fmt
 
 
+class ConfirmationPanel(QWidget):
+    """Review the same action in chat or in the floating overlay."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setStyleSheet(CHAT_STYLE)
+        self.hide()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        self.details = QPlainTextEdit(readOnly=True)
+        self.details.setStyleSheet("background: transparent; border: none;")
+        self.details.setAccessibleName("Proposed file change")
+        self.details.setFixedHeight(72)
+        column.addWidget(self.details)
+        buttons = QHBoxLayout()
+        self.reject = _button("Reject")
+        self.approve = _button("Approve", role="primary")
+        buttons.addWidget(self.reject)
+        buttons.addWidget(self.approve)
+        column.addLayout(buttons)
+
+
 class ChatWindow(QWidget):
     """Full chat view. Model output is always shown as plain text."""
 
@@ -114,6 +138,8 @@ class ChatWindow(QWidget):
         column.addWidget(self.settings_panel)
         self.history = self._build_history()
         column.addWidget(self.history, 1)
+        self.confirmation = ConfirmationPanel(self)
+        column.addWidget(self.confirmation)
         column.addWidget(self._build_composer())
 
         self._sync_action()

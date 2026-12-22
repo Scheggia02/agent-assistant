@@ -130,7 +130,7 @@ class OllamaClient:
             model=self.model,
             messages=messages,
             keep_alive=OLLAMA_KEEP_ALIVE_TIME,
-            tools=TOOLS_SCHEMA,
+            tools=TOOLS_SCHEMA if "tools" in self.capabilities else None,
             think=self.thinking_enabled if self.supports_thinking else None,
             stream=on_text is not None,
             options=model_options(self.model, self.thinking_enabled),
@@ -142,25 +142,24 @@ class OllamaClient:
         tool_calls = []
         reason = None
 
-        # accumulate the partial fields
-        for chunk in chunks:
-            check_cancelled(stop)
-            reason = chunk.done_reason
+        try:
+            for chunk in chunks:
+                check_cancelled(stop)
+                reason = chunk.done_reason
 
-            # Thinking Message
-            if chunk.message.thinking:
-                thinking += chunk.message.thinking
+                thinking += chunk.message.thinking or ""
+                if content_text := chunk.message.content:
+                    content += content_text
+                    if on_text:
+                        on_text(content_text)
+                        check_cancelled(stop)
 
-            # Content Message
-            if content_text := chunk.message.content:
-                content += content_text
-                if on_text:
-                    on_text(content_text)
-                    check_cancelled(stop)
-
-            # Tool Call
-            if chunk.message.tool_calls:
-                tool_calls.extend(chunk.message.tool_calls)
+                if chunk.message.tool_calls:
+                    tool_calls.extend(chunk.message.tool_calls)
+        finally:
+            close = getattr(chunks, "close", None)
+            if close:
+                close()
 
         check_cancelled(stop)
 
@@ -170,24 +169,17 @@ class OllamaClient:
                 file=sys.stderr,
             )
 
-        assistant_message = {
-            "role": "assistant",
-            "content": content,
-        }
+        content = content.strip()
+        if not content and not tool_calls:
+            raise ValueError("Ollama returned an empty reply.")
 
+        assistant_message: dict[str, Any] = {"role": "assistant", "content": content}
         if thinking:
             assistant_message["thinking"] = thinking
-
         if tool_calls:
-
-            def _dump_model(obj):
-                if hasattr(obj, "model_dump"):
-                    return obj.model_dump(exclude_none=True)
-                if hasattr(obj, "dict"):
-                    return obj.dict(exclude_none=True)
-                return obj
-
-            assistant_message["tool_calls"] = [_dump_model(call) for call in tool_calls]
+            assistant_message["tool_calls"] = [
+                call.model_dump(exclude_none=True) for call in tool_calls
+            ]
 
         return {
             "thinking": thinking,

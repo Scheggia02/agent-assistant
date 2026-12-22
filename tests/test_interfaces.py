@@ -1,6 +1,9 @@
 import os
+import tempfile
 import unittest
 from concurrent.futures import Future
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -69,7 +72,9 @@ class DesktopTests(unittest.TestCase):
         self.app = Application(output=self.output)
         self.addCleanup(self.app.stop)
         self.app.audio_recorder = AudioRecorder(3)
-        self.app.conversation = Conversation(Mock(model="test", thinking_enabled=False), "prompt")
+        self.app.conversation = Conversation(
+            Mock(model="test", thinking_enabled=False), "prompt", output=self.output
+        )
         self.app.speech_synthesizer = Mock(playback=PlaybackReference())
         self.app.wake_listener = WakeListener(self.app.audio_recorder, Mock())
         self.view = Desktop(self.output, compact=False)
@@ -109,7 +114,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_gui_sends_and_clears(self):
         chat = self.view.chat
-        self.app.conversation.llm.chat.return_value = "Hello there."
+        self.app.conversation.llm.chat.return_value = {"content": "Hello there.", "tool_calls": []}
         chat.entry.setText("Hello")
         chat.action.click()
         if self.app.current_turn:
@@ -148,7 +153,77 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(overlay.state, State.IDLE)
         self.assertEqual(overlay.context_detail, "")
 
-    def test_tool_placeholder_is_display_only_and_can_be_stopped(self):
+    def _request_write(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("agent_assistant.tools.file_operations_tool.WORKSPACE", root))
+        path = root / "notes.txt"
+        path.write_text("before")
+        function = SimpleNamespace(
+            name="write_file", arguments={"path": path.name, "content": "<secret> & more"}
+        )
+        self.app.conversation.llm.chat.return_value = {
+            "assistant_message": {},
+            "tool_calls": [SimpleNamespace(function=function)],
+        }
+        self.app.speech_synthesizer.render.return_value = None
+        self.app.submit_text("Replace my notes").result(2)
+        self.view._poll()
+        self.assertEqual(self.view.last_state, State.AWAITING_CONFIRMATION)
+        self.assertEqual(path.read_text(), "before")
+        return path
+
+    def test_overlay_can_approve_once_without_speaking_the_code_or_content(self):
+        self.view._show(True)
+        path = self._request_write()
+        panel = self.view.overlay.confirmation
+        self.view.preview_until = 0
+        self.view._poll()
+        self.assertTrue(panel.isVisible())
+        self.assertIn("<secret> & more", panel.details.toPlainText())
+        self.app.speech_synthesizer.render.assert_called_once_with(
+            'Shall I replace the contents of "notes.txt"?'
+        )
+        self.assertNotIn("/confirm", self.view.chat.history.toPlainText())
+        panel.approve.click()
+        panel.approve.click()
+        self.app.current_turn.result(2)
+        self.view._poll()
+        self.assertEqual(path.read_text(), "<secret> & more")
+        self.assertIsNone(self.app.conversation.pending_command)
+        self.assertFalse(panel.isVisible())
+        self.assertIn("Write file", self.view.chat.history.toPlainText())
+        self.app.conversation.llm.chat.assert_called_once()
+
+    def test_confirmation_survives_view_switch_and_rejection(self):
+        path = self._request_write()
+        self.assertTrue(self.view.chat.confirmation.isVisible())
+        self.view._show(True)
+        self.assertTrue(self.view.overlay.confirmation.isVisible())
+        self.view._show(False)
+        self.view.chat.confirmation.reject.click()
+        self.app.current_turn.result(2)
+        self.view._poll()
+        self.assertFalse(self.view.chat.confirmation.isVisible())
+        self.assertIsNone(self.app.conversation.pending_command)
+        self.assertEqual(path.read_text(), "before")
+        self.app.conversation.llm.chat.assert_called_once()
+
+    def test_hands_free_input_cannot_replace_the_pending_decision(self):
+        path = self._request_write()
+        self.assertIsNone(self.app._wake_turn(np.ones(100)))
+        self.view._poll()
+        self.assertTrue(self.view.chat.confirmation.isVisible())
+        self.assertEqual(path.read_text(), "before")
+
+    def test_reset_invalidates_displayed_approval(self):
+        path = self._request_write()
+        self.view._reset()
+        self.view.chat.confirmation.approve.click()
+        self.view._poll()
+        self.assertFalse(self.view.chat.confirmation.isVisible())
+        self.assertEqual(path.read_text(), "before")
+
+    def test_tool_activity_is_display_only_and_can_be_stopped(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
@@ -161,7 +236,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(overlay.context_title, "Calculator")
         self.assertEqual(overlay.context_detail, "2 * 3")
         self.assertFalse(self.app.conversation.history)
-        self.assertFalse(self.view.chat.history.toPlainText())
+        self.assertIn("Calculator", self.view.chat.history.toPlainText())
 
         QTest.mouseClick(overlay, Qt.MouseButton.LeftButton)
         self.assertTrue(self.app._cancelled.is_set())

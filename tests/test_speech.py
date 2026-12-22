@@ -39,7 +39,7 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.speech.synthesizer._load_engine") as load,
         ):
             llm.return_value.list_models.return_value = ["local"]
-            llm.return_value.chat.return_value = "Done."
+            llm.return_value.chat.return_value = {"content": "Done.", "tool_calls": []}
             app.start()
             app.change_selection(persona="iris").result(2)
             self.assertEqual(app.submit_text("Question").result(2), "Done.")
@@ -73,7 +73,7 @@ class SpeechTests(unittest.TestCase):
             patch.object(app.output, "error") as error,
         ):
             llm.return_value.list_models.return_value = ["local"]
-            llm.return_value.chat.return_value = "Ready."
+            llm.return_value.chat.return_value = {"content": "Ready.", "tool_calls": []}
             app.start()
             app.change_selection(persona="tars").result(2)
             app.tts_enabled = True
@@ -366,10 +366,10 @@ class SpeechTests(unittest.TestCase):
             ]
             recognizer.return_value.transcribe.side_effect = ["", "one", "two", "three"]
             llm.return_value.chat.side_effect = [
-                "first",
+                {"content": "first", "tool_calls": []},
                 ConnectionError("offline"),
-                "third",
-                "typed reply",
+                {"content": "third", "tool_calls": []},
+                {"content": "typed reply", "tool_calls": []},
             ]
             speaker.return_value.render.side_effect = [OSError("no output"), None]
             main(preferences_path=None)

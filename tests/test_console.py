@@ -74,7 +74,9 @@ class ConsoleTests(unittest.TestCase):
     def test_typing_enter_and_next_prompt_during_playback(self):
         app = Application()
         llm = Mock()
-        llm.chat.side_effect = ["First.", "Second.", "Third."]
+        llm.chat.side_effect = [
+            {"content": text, "tool_calls": []} for text in ("First.", "Second.", "Third.")
+        ]
         app.conversation = Conversation(llm, "system")
         app.speech_synthesizer = Mock(engine="kokoro")
         app.speech_synthesizer.render.return_value = (np.ones(256), 16000)

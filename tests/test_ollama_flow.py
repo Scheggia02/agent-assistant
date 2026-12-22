@@ -88,8 +88,8 @@ class OllamaFlowTests(unittest.TestCase):
     def test_shared_rules_with_only_the_selected_style(self):
         for key, persona in config.PERSONAS.items():
             prompt = config.system_prompt(key)
-            self.assertEqual(prompt.count(config.SYSTEM_PROMPT), 1)
-            self.assertIn(persona.style, prompt)
+            self.assertEqual(prompt.count(config.SHARED_PROMPT), 1)
+            self.assertEqual(prompt.count(persona.style), 1)
             for other in config.PERSONAS.values():
                 if other != persona:
                     self.assertNotIn(other.style, prompt)
@@ -236,10 +236,19 @@ class OllamaFlowTests(unittest.TestCase):
 
         self.llm.set_thinking_enabled(True)
         self.chat.return_value = reply
-        self.assertEqual(self.llm.chat([]), "OK")
+        self.assertEqual(
+            self.llm.chat([]),
+            {
+                "content": "OK",
+                "thinking": "",
+                "tool_calls": [],
+                "assistant_message": {"role": "assistant", "content": "OK"},
+            },
+        )
         self.chat.assert_called_with(
             model=self.llm.model,
             messages=[],
+            tools=None,
             think=True,
             stream=False,
             options=config.model_options(self.llm.model),
@@ -357,7 +366,11 @@ class OllamaFlowTests(unittest.TestCase):
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
-            patch.object(OllamaClient, "chat", side_effect=[ConnectionError("Offline"), "OK"]),
+            patch.object(
+                OllamaClient,
+                "chat",
+                side_effect=[ConnectionError("Offline"), {"content": "OK", "tool_calls": []}],
+            ),
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
             session.return_value.prompt.side_effect = ["Hello", "Retry", "/quit"]

@@ -14,7 +14,7 @@ from agent_assistant.speech.synthesizer import SpeechSynthesizer
 class PersonaTests(unittest.TestCase):
     def setUp(self):
         self.llm = Mock()
-        self.llm.chat.return_value = "Done"
+        self.llm.chat.return_value = {"content": "Done", "tool_calls": []}
         self.chat = Conversation(self.llm, SYSTEM_PROMPT)
         self.speaker = Mock()
         self.interrupt = Mock()

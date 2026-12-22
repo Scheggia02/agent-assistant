@@ -2,6 +2,7 @@
 
 from collections import deque
 from functools import cache
+from time import monotonic
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -30,6 +31,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
+from agent_assistant.interfaces.chat import ConfirmationPanel
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.theme import (
     BACKGROUND,
@@ -46,13 +48,14 @@ from agent_assistant.interfaces.theme import (
 COMPACT_SIZE = (212, 46)
 EXPANDED_SIZE = (360, 76)
 ATTENTION_SIZE = (360, 90)
+CONFIRMATION_SIZE = (400, 144)
 RESIZE_MS = 200
 SNAP_DISTANCE = 24
 DOCK_MARGIN = 8
 IDLE_WAVEFORM = (2, 5, 8, 4, 10, 7, 4, 5, 2)
 
 _COMPACT = {State.IDLE, State.LISTENING, State.MUTED, State.SWITCHING}
-_ATTENTION = {State.ERROR, State.NEEDS_INPUT}
+_ATTENTION = {State.ERROR, State.NEEDS_INPUT, State.AWAITING_CONFIRMATION}
 _WORKING = {State.TRANSCRIBING, State.THINKING, State.EXECUTING_TOOL, State.REPLYING}
 _STOPPABLE = _WORKING | {State.SPEAKING}
 _AUDIO = {State.RECORDING, State.SPEAKING}
@@ -161,6 +164,7 @@ class Overlay(QWidget):
         self.more_button = self._button("Assistant menu")
         self.more_button.clicked.connect(self._menu)
 
+        self.confirmation = ConfirmationPanel(self)
         self.resize(*COMPACT_SIZE)
         if screen := self.screen():
             self.move(screen.availableGeometry().center() - self.rect().center())
@@ -205,6 +209,9 @@ class Overlay(QWidget):
         if state != self.state:
             self.levels.extend([0.0] * len(IDLE_WAVEFORM))
             self.state = state
+            confirming = state == State.AWAITING_CONFIRMATION
+            self.mic_button.setVisible(not confirming)
+            self.confirmation.setVisible(confirming)
             self._place()
 
         if changed:
@@ -219,7 +226,7 @@ class Overlay(QWidget):
         if state in _AUDIO:
             self.levels.append(max(0.0, min(level, 1.0)))
 
-        if changed or state in _AUDIO:
+        if changed or state in _AUDIO or state == State.EXECUTING_TOOL:
             self.update()
 
     def _hint(self) -> str:
@@ -236,7 +243,9 @@ class Overlay(QWidget):
             return
 
         size = COMPACT_SIZE if self.state in _COMPACT else EXPANDED_SIZE
-        if self.state in _ATTENTION:
+        if self.state == State.AWAITING_CONFIRMATION:
+            size = CONFIRMATION_SIZE
+        elif self.state in _ATTENTION:
             size = ATTENTION_SIZE
 
         screen = QApplication.screenAt(self._anchor.center()) or self.screen()
@@ -251,7 +260,7 @@ class Overlay(QWidget):
 
         self._resize.stop()
         self._target = target
-        if not self.isVisible():
+        if not self.isVisible() or self.state == State.AWAITING_CONFIRMATION:
             self.setGeometry(target)
             return
 
@@ -274,6 +283,7 @@ class Overlay(QWidget):
             self._settle.start()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
+        self.confirmation.setGeometry(18, 12, CONFIRMATION_SIZE[0] - 56, CONFIRMATION_SIZE[1] - 24)
         top = self.height() // 2 - 17
         self.mic_button.setGeometry(6, top, 34, 34)
         self.more_button.setGeometry(self.width() - 34, top, 34, 34)
@@ -332,7 +342,8 @@ class Overlay(QWidget):
             painter.setPen(QColor(border))
             painter.setBrush(QColor(BACKGROUND))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 23, 23)
-            self._icon(painter, accent)
+            if self.state != State.AWAITING_CONFIRMATION:
+                self._icon(painter, accent)
 
             mid = self.height() // 2
             painter.setPen(Qt.PenStyle.NoPen)
@@ -341,6 +352,8 @@ class Overlay(QWidget):
             for offset in (11, 17, 23):
                 painter.drawEllipse(QPointF(self.width() - offset, mid), 1.5, 1.5)
 
+            if self.state == State.AWAITING_CONFIRMATION:
+                return
             if self.state in _COMPACT:
                 self._wave(painter, 52, mid, accent)
                 _text(painter, self.assistant_name, 100, mid - 3, 78, _font(12, True), TEXT_PRIMARY)
@@ -367,6 +380,8 @@ class Overlay(QWidget):
             painter.drawLine(0, -6, 0, 1)
             painter.drawPoint(0, 6)
         elif self.state in _WORKING:
+            if self.state == State.EXECUTING_TOOL:
+                painter.rotate((monotonic() * 90) % 360)
             path = QPainterPath(QPointF(0, -8))
             for x, y in ((8, 0), (0, 8), (-8, 0), (0, -8)):
                 path.quadTo(0, 0, x, y)

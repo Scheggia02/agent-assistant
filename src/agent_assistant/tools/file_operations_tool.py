@@ -25,7 +25,7 @@ def ensure_safe_path(path: str) -> Path:
     return target
 
 
-def validate_file(path: Path):
+def validate_file(path: Path) -> None:
     if path.suffix.lower() in BLOCKED_EXTENSIONS:
         raise PermissionError("File extension is not allowed.")
 
@@ -39,7 +39,7 @@ def read_file(path: str) -> str:
     return target.read_text(encoding="utf-8")
 
 
-def create_file(path: str, content: str) -> str:
+def create_file(path: str, content: str = "") -> str:
     target = ensure_safe_path(path)
 
     validate_file(target)

@@ -120,9 +120,9 @@ class InterruptionTests(unittest.TestCase):
             if messages[-1]["content"] == "typed":
                 started.set()
                 self.assertTrue(stop.wait(2))
-                return "discarded"
+                return {"content": "discarded", "tool_calls": []}
 
-            return "complete"
+            return {"content": "complete", "tool_calls": []}
 
         app.conversation.llm.chat.side_effect = chat
         typed = app.submit_text("typed", background_audio=True)
@@ -144,7 +144,7 @@ class InterruptionTests(unittest.TestCase):
         def generate(messages, *, on_text, stop):
             on_text("Last chunk")
             stop.set()
-            return "Last chunk"
+            return {"content": "Last chunk", "tool_calls": []}
 
         conversation.llm.chat.side_effect = generate
         reply = Reply(conversation=conversation, question="Hi", stop=stop)
@@ -160,7 +160,7 @@ class InterruptionTests(unittest.TestCase):
             on_text("Partial")
             speech.stop.set()
             on_text(" answer.")
-            return "Partial answer."
+            return {"content": "Partial answer.", "tool_calls": []}
 
         conversation.llm.chat.side_effect = generate
         reply = Reply(conversation=conversation, question="Hi", speech=speech, stop=Event())

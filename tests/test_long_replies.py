@@ -17,12 +17,12 @@ class LongReplyTests(unittest.TestCase):
     def test_rolls_complete_pairs_only_after_success(self):
         llm = Mock()
         conversation = Conversation(llm, "persona")
-        llm.chat.return_value = "old " * OLLAMA_OPTIONS["num_ctx"]
+        llm.chat.return_value = {"content": "old " * OLLAMA_OPTIONS["num_ctx"], "tool_calls": []}
         conversation.ask("old question")
-        llm.chat.return_value = "recent answer"
+        llm.chat.return_value = {"content": "recent answer", "tool_calls": []}
         conversation.ask("recent question")
         history = conversation.history.copy()
-        llm.chat.side_effect = [ConnectionError(), "OK"]
+        llm.chat.side_effect = [ConnectionError(), {"content": "OK", "tool_calls": []}]
         with self.assertRaises(ConnectionError):
             conversation.ask("retry")
 

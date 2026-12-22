@@ -51,7 +51,7 @@ class TerminalTests(unittest.TestCase):
             on_text("Hi")
             self.assert_reply("Hi")
             on_text(" there.")
-            return "Hi there."
+            return {"content": "Hi there.", "tool_calls": []}
 
         self.chat.llm.chat.side_effect = generate
         self.chat.llm.thinking_enabled = True
@@ -71,7 +71,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_redirected_output_and_single_response(self):
         self.output.isatty = lambda: False
-        self.chat.llm.chat.return_value = "Hi."
+        self.chat.llm.chat.return_value = {"content": "Hi.", "tool_calls": []}
         with Terminal.status("Transcribing..."):
             pass
 

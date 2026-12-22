@@ -64,7 +64,9 @@ class Application:
         """Inspect the chat model and wire audio without opening devices or loading weights."""
         prefs = self.preferences
         llm = OllamaClient(model="", host=OLLAMA_HOST)
-        self.conversation = Conversation(llm=llm, system_prompt=system_prompt(self.persona))
+        self.conversation = Conversation(
+            llm=llm, system_prompt=system_prompt(self.persona), output=self.output
+        )
         self._restore_model()
 
         if prefs.thinking is not None:
@@ -84,7 +86,9 @@ class Application:
             playback=self.speech_synthesizer.playback,
             cue=self.output.cue,
             report_error=self.output.error,
-            turn_pending=self.turn_pending,
+            turn_pending=lambda: (
+                self.turn_pending() or self.conversation.pending_command is not None
+            ),
         )
         self.wake_listener.set_persona(PERSONAS[self.persona])
 
@@ -209,12 +213,16 @@ class Application:
         self._audio_stop.set()
 
     def submit_text(self, text: str, *, background_audio: bool = False) -> Future[str]:
-        return self._submit(lambda stop: self._reply(text, stop, background_audio=background_audio))
+        return self._submit(
+            lambda stop: self._reply(text, stop, background_audio=background_audio, typed=True)
+        )
 
     def submit_voice(self, audio: np.ndarray, *, speech_confirmed: bool = False) -> Future[None]:
         return self._submit(lambda stop: self._voice_turn(audio, stop, speech_confirmed))
 
     def _wake_turn(self, audio: np.ndarray) -> Future[None] | None:
+        if self.conversation.pending_command is not None:
+            return None
         if not self._stopped and not self.wake_listener.stop.is_set():
             return self.submit_voice(audio, speech_confirmed=True)
 
@@ -279,7 +287,9 @@ class Application:
             cpu_fallback=gpu,
         )
 
-    def _reply(self, text: str, stop: Event, *, background_audio: bool = False) -> str:
+    def _reply(
+        self, text: str, stop: Event, *, background_audio: bool = False, typed: bool = False
+    ) -> str:
         speech = None
         if self.tts_enabled and not stop.is_set():
             speech = SpeechStream(self.speech_synthesizer, self._speech_worker, output=self.output)
@@ -288,6 +298,7 @@ class Application:
         return Reply(
             conversation=self.conversation,
             question=text,
+            typed=typed,
             assistant_name=PERSONAS[self.persona].name,
             stop=stop,
             speech=speech,

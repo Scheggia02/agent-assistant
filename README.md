@@ -83,6 +83,29 @@ a lower tone means the recording was submitted, two low tones indicate an
 error, and a falling pair confirms `/mute`. In `/live`, wait for the next
 high tone after each reply.
 
+## Local tools
+
+Use `/tools` in the terminal to list tools. Simple English time and date questions
+use the Europe/Rome clock directly. Other tools need a compatible Ollama model.
+
+Create `.workspace/` in the repository before using file tools. The terminal,
+chat and overlay show tool activity. Replacing, moving, renaming or deleting
+a file requires your approval.
+
+- In chat or the overlay, review the paths and any replacement text, then
+  click **Approve** or **Reject**. The overlay stays expanded while you decide.
+  You can switch views without losing the request.
+- In the terminal, type the displayed `/confirm <code>` or `/cancel`.
+- Voice cannot approve changes. Hands-free requests pause while you decide.
+  A new message or chat reset discards the pending action.
+
+Compare first-turn tool selection with and without clock routing using installed
+models. The benchmark scores tool names only and never executes actions.
+
+```sh
+uv run python scripts/benchmark_tools.py qwen3.5:4b qwen3.5:9b
+```
+
 ## How it works
 
 Startup checks which local Ollama models can answer. A question starts
