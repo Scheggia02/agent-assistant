@@ -49,7 +49,7 @@ class OllamaClient:
     def check_thinking_status(self) -> str:
         if self.thinking_requested and not self.supports_thinking:
             return "Thinking requested but unavailable on this model."
-            
+
         return f"Thinking mode {'on' if self.thinking_enabled else 'off'}."
 
     def list_models(self) -> list[str]:

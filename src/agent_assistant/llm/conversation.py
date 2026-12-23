@@ -71,7 +71,7 @@ class Conversation:
     ) -> str:
         """Answer one turn and save it only if it completes without interruption."""
         check_cancelled(stop)
-        
+
         # Keep one-use approval codes out of future model requests.
         is_confirmation = text.strip().partition(" ")[0] == "/confirm"
         messages = self._build_messages("Confirm pending action" if is_confirmation else text)
@@ -100,7 +100,7 @@ class Conversation:
         if command.partition(" ")[0] in {"/confirm", "confirm"}:
             if not typed or pending is None or command != pending.command:
                 return "No matching typed confirmation. No action taken."
-                
+
             return self._run_tool(pending.name, pending.arguments, confirmed=True)
 
         return clock_answer(text)
@@ -209,20 +209,20 @@ class Conversation:
     ) -> str:
         """Speak the question, keeping the approval code and replacement text on screen."""
         path = json.dumps(args.get("path", args.get("source")), ensure_ascii=False)
-        
+
         if name == "move_file":
             destination = json.dumps(args.get("destination"), ensure_ascii=False)
             question = f"Shall I move {path} to {destination}?"
             details = f"Move {path}\nTo {destination}"
-            
+
         elif name == "write_file":
             question = f"Shall I replace the contents of {path}?"
             content = args.get("content")
             if not isinstance(content, str):
                 return "The replacement text is missing or invalid. No action taken."
             details = f"Replace {path} with {len(content)} characters\n{content}"
-            
-        elif name == "delete_file": 
+
+        elif name == "delete_file":
             question = f"Shall I permanently delete {path}?"
             details = f"Permanently delete {path}\nThis cannot be undone."
         else:
@@ -230,7 +230,7 @@ class Conversation:
 
         if on_text:
             on_text("\n" + question)
-            
+
         check_cancelled(stop)
         command = "/confirm"
         self._pending = _PendingAction(command, name, args)

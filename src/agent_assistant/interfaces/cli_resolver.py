@@ -12,6 +12,7 @@ from agent_assistant.tools import TOOLS_SCHEMA
 
 _MODEL_ERRORS = (ConnectionError, HTTPError, RequestError, ResponseError, ValueError)
 
+
 class CommandType(Enum):
     QUIT = auto()
     RESET_CHAT = auto()
@@ -25,11 +26,13 @@ class CommandType(Enum):
     USER_PROMPT = auto()
     HELP = auto()
 
+
 class ParamType(Enum):
-    STRING = auto(),
-    NUMERIC = auto(),
-    BOOLEAN = auto(),
-    STATE = auto(),
+    STRING = (auto(),)
+    NUMERIC = (auto(),)
+    BOOLEAN = (auto(),)
+    STATE = (auto(),)
+
 
 class ParamData:
     def __init__(self, name: str, value_type: ParamType):
@@ -48,16 +51,18 @@ class ParamData:
         # String type
         return not value.isnumeric()
 
-class CommandData:
-    def __init__(self, type: CommandType, params: list[ParamData] = []):
-        self.type = type
-        self.params = params
 
-    def accept_params(self) -> bool: 
+class CommandData:
+    def __init__(self, type: CommandType, params: list[ParamData] | None = None):
+        self.type = type
+        self.params = params if params is not None else []
+
+    def accept_params(self) -> bool:
         return len(self.params) > 0
 
     def is_valid_param_value(self, param_value: str) -> bool:
         return any([param.accept_value(param_value) for param in self.params])
+
 
 _STATE_PARAM = ParamData("state", ParamType.STATE)
 _COMMANDS = {
@@ -66,11 +71,13 @@ _COMMANDS = {
     "/exit": CommandData(CommandType.QUIT),
     "/reset": CommandData(CommandType.RESET_CHAT),
     "/r": CommandData(CommandType.RESET_CHAT),
-    "/persona": CommandData(CommandType.PERSONALITY, ),
+    "/persona": CommandData(
+        CommandType.PERSONALITY,
+    ),
     "/mic": CommandData(CommandType.MICROPHONE, [ParamData("mic_name", ParamType.STRING)]),
     "/live": CommandData(CommandType.LIVE),
     "/tts": CommandData(CommandType.TTS, [_STATE_PARAM]),
-    "/think":CommandData( CommandType.THINKING, [_STATE_PARAM]),
+    "/think": CommandData(CommandType.THINKING, [_STATE_PARAM]),
     "/thinking": CommandData(CommandType.THINKING, [_STATE_PARAM]),
     "/model": CommandData(CommandType.MODEL, [ParamData("name", ParamType.STRING)]),
     "/tools": CommandData(CommandType.TOOLS_INFO),
@@ -78,24 +85,25 @@ _COMMANDS = {
     "/h": CommandData(CommandType.HELP),
 }
 
+
 def resolve_input(text: str) -> tuple[CommandData, str]:
     parts = text.split(maxsplit=1)
     if parts and parts[0].lower() in _COMMANDS:
         return _COMMANDS[parts[0].lower()], parts[1].strip() if len(parts) > 1 else ""
 
     return CommandData(CommandType.USER_PROMPT), text
-    
+
+
 class ConsoleInputResolver:
-    
     def handle_user_input(self, input: str, app: Application) -> bool:
         command_data, arg = resolve_input(input)
         command_type = command_data.type
-        
+
         if command_data.accept_params() and not command_data.is_valid_param_value(arg):
             print("This command takes no such arguments. Check /help for more info.")
             return True
 
-        console_loop_on = True 
+        console_loop_on = True
         match command_type:
             case CommandType.QUIT:
                 self.execute_quit()
@@ -149,12 +157,12 @@ class ConsoleInputResolver:
     def execute_microphone(self, app, arg):
         try:
             app.microphone(arg)
-            if not arg: # Print mics
+            if not arg:  # Print mics
                 devices = input_devices()
                 if not devices:
                     print("No microphone inputs available.")
                     return
-        
+
                 mic = app.audio_recorder
                 for device, name in devices.items():
                     if mic.device == device:
@@ -179,7 +187,7 @@ class ConsoleInputResolver:
         except (OSError, ValueError) as error:
             print(f"Keeping {PERSONAS[app.persona].name}. {error}")
             return
-    
+
         profile = PERSONAS[personality]
         print(f"{profile.name} selected. Say “{profile.wake_phrase}” in wake mode.")
 
@@ -196,16 +204,16 @@ class ConsoleInputResolver:
         except _MODEL_ERRORS as error:
             print(f"Cannot select model. Keeping {llm.model}. {error}")
             return
-    
+
         if not models:
             print("No models installed in Ollama. Run 'ollama pull <name>', then /model <name>.")
-    
+
         for model in models:
             if llm.is_current_model(model):
                 print(f"{Terminal.highlight_text('*/model', _BLUE)} ", end="")
                 print(f"{Terminal.highlight_text(model, _WHITE)}")
                 continue
-                
+
             print(f"{Terminal.highlight_text(' /model', _BLUE)} ", end="")
             print(f"{model}")
 

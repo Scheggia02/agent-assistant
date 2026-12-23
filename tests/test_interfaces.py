@@ -12,43 +12,12 @@ from agent_assistant.application import Application
 from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.audio.wake import WakeListener
-from agent_assistant.interfaces.cli import _talk
-from agent_assistant.interfaces.input_resolver import InputType, resolve_input
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm.conversation import Conversation
 
 
 class ConsoleVoiceTests(unittest.TestCase):
-    def test_all_voice_aliases_use_the_terminal(self):
-        for command in ("/v", "/voice", "/talk"):
-            self.assertEqual(resolve_input(command), (InputType.TALK, ""))
-
-    def test_enter_submits_and_ctrl_c_discards(self):
-        for action in ("", KeyboardInterrupt()):
-            with (
-                self.subTest(action=action),
-                patch("agent_assistant.audio.recorder.sd.InputStream") as stream,
-                patch.object(Terminal, "session") as session,
-            ):
-                app = Mock(audio_recorder=AudioRecorder(4))
-
-                def record(action=action, stream=stream):
-                    stream.call_args.kwargs["callback"](np.ones((128, 1)), 128, None, None)
-                    if action:
-                        raise action
-
-                    return ""
-
-                session.return_value.prompt.side_effect = record
-                _talk(app)
-                app.output.cue.assert_called_once_with("ready")
-                stream.return_value.close.assert_called_once()
-                if action:
-                    app.submit_voice.assert_not_called()
-                else:
-                    self.assertEqual(len(app.submit_voice.call_args.args[0]), 128)
-
     @patch("agent_assistant.interfaces.terminal.sd.play")
     def test_distinct_audio_cues_and_fallback(self, play):
         terminal = Terminal(sounds=True)

@@ -60,6 +60,7 @@ generated_audio/
 # Editor and OS files
 .vscode/
 .idea/
+.zed/
 .DS_Store
 Thumbs.db
 *~

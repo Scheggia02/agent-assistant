@@ -27,14 +27,14 @@ CUE_FREQUENCIES = {
 
 _GRAY = "\033[90m"
 _LIGHT_GRAY = "\033[37m"
-_BLACK   = "\033[30m"
-_RED     = "\033[31m"
-_GREEN   = "\033[32m"
-_YELLOW  = "\033[33m"
-_BLUE    = "\033[34m"
+_BLACK = "\033[30m"
+_RED = "\033[31m"
+_GREEN = "\033[32m"
+_YELLOW = "\033[33m"
+_BLUE = "\033[34m"
 _MAGENTA = "\033[35m"
-_CYAN    = "\033[36m"
-_WHITE   = "\033[37m"
+_CYAN = "\033[36m"
+_WHITE = "\033[37m"
 
 _BOLD = "\033[1m"
 _RESET = "\033[0m"
@@ -81,43 +81,46 @@ class Terminal:
         return Terminal.style_text(content, _BOLD + color)
 
     @staticmethod
-    def highlight_commands(content: str, 
-        command_start_symbol: str = "/", 
+    def highlight_commands(
+        content: str,
+        command_start_symbol: str = "/",
         arg_start_symbol: str = "[",
-        arg_end_symbol: str = "]") -> str:
-        assert (command_start_symbol != arg_start_symbol != arg_end_symbol)
-        
+        arg_end_symbol: str = "]",
+    ) -> str:
+        assert command_start_symbol != arg_start_symbol != arg_end_symbol
+
         def _highlight_range(
             content_str: str,
-            text_idxs: tuple[int, int], #Inclusive 
-            color: str = _BLUE) -> tuple[str, str]:
-            assert (len(content_str) > 0)
-            assert (text_idxs[0] >= 0 and text_idxs[-1] <= len(content_str) - 1)
-            
-            command_str = content_str[text_idxs[0]:(text_idxs[1] + 1)]
+            text_idxs: tuple[int, int],  # Inclusive
+            color: str = _BLUE,
+        ) -> tuple[str, str]:
+            assert len(content_str) > 0
+            assert text_idxs[0] >= 0 and text_idxs[-1] <= len(content_str) - 1
+
+            command_str = content_str[text_idxs[0] : (text_idxs[1] + 1)]
             return (command_str, Terminal.highlight_text(command_str, color))
-            
+
         return_str = content
         command_start_idx: int | None = None
 
         replaced_text: list[tuple[str, str]] = []
         args_start_idx: int | None = None
-        
+
         for i, char in enumerate(content):
-            if char == " " and command_start_idx is not None: # End of Command word
+            if char == " " and command_start_idx is not None:  # End of Command word
                 replaced_text.append(_highlight_range(content, (command_start_idx, i - 1)))
                 command_start_idx = None
-                
-            if char == arg_end_symbol and args_start_idx is not None: # End of Arg Brackets
+
+            if char == arg_end_symbol and args_start_idx is not None:  # End of Arg Brackets
                 replaced_text.append(_highlight_range(return_str, (args_start_idx, i), _WHITE))
                 args_start_idx = None
-                
-            if char == command_start_symbol: # Start of Command word    
+
+            if char == command_start_symbol:  # Start of Command word
                 command_start_idx = i
 
-            if char == arg_start_symbol: # Start of Arg Brackets
+            if char == arg_start_symbol:  # Start of Arg Brackets
                 args_start_idx = i
-                
+
         for word_pair in replaced_text:
             return_str = return_str.replace(word_pair[0], word_pair[1])
 

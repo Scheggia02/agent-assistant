@@ -20,7 +20,7 @@ DEFAULT_TTS_ENABLED = False
 OLLAMA_KEEP_ALIVE_TIME = "5m"
 OLLAMA_TIMEOUT_SECONDS = 120  # Maximum idle time between network reads.
 
-#Online search settings
+# Online search settings
 SEARCH_BACKEND = "yahoo"
 SEARCH_MAX_RESULTS = 10
 SEARCH_MAX_ROUNDS = 10
@@ -198,4 +198,3 @@ HELP_COMMAND = """- /mic to list inputs, /mic [id or name] to select one.
 - /persona to choose a personality.
 - /reset to clear chat.
 - /quit to exit."""
-

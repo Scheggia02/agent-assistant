@@ -16,6 +16,7 @@ from agent_assistant.preferences import PREFERENCES_PATH
 def _terminate(signum, _):
     raise SystemExit(128 + signum)
 
+
 def launch(
     preferences_path: Path | None = PREFERENCES_PATH,
     *,
@@ -37,6 +38,7 @@ def launch(
         except (KeyboardInterrupt, EOFError):
             pass
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Local assistant (default: terminal)")
     modes = parser.add_mutually_exclusive_group()
@@ -45,11 +47,10 @@ def main() -> None:
     args = parser.parse_args()
     prepare_runtime(*sys.argv[1:])
 
-
     if not (args.overlay or args.gui):  # CLI MODE
         from agent_assistant.interfaces.cli import run_console
         from agent_assistant.interfaces.terminal import Terminal
-        
+
         launch(run=run_console, output=Terminal(sounds=True))
         return
 
