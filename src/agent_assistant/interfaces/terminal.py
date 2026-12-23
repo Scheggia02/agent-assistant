@@ -5,7 +5,6 @@ import shutil
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Tuple
 
 import numpy as np
 import sounddevice as sd

@@ -187,3 +187,15 @@ def system_prompt(key: str) -> str:
 
 
 SYSTEM_PROMPT = system_prompt(DEFAULT_PERSONA)
+
+
+HELP_COMMAND = """- /mic to list inputs, /mic [id or name] to select one.
+- /live for continuous conversation.
+- /tts [on|off] for spoken replies. Press Enter at an empty prompt to skip audio.
+- /think [on|off] for thinking mode.
+- /model to list installed models. /model [model_name] to switch models.
+- /tools to list the available model tools connected.
+- /persona to choose a personality.
+- /reset to clear chat.
+- /quit to exit."""
+

@@ -46,6 +46,12 @@ class OllamaClient:
     def set_thinking_enabled(self, is_enabled: bool) -> None:
         self.thinking_requested = is_enabled
 
+    def check_thinking_status(self) -> str:
+        if self.thinking_requested and not self.supports_thinking:
+            return "Thinking requested but unavailable on this model."
+            
+        return f"Thinking mode {'on' if self.thinking_enabled else 'off'}."
+
     def list_models(self) -> list[str]:
         return sorted(item.model for item in self.client.list().models if item.model)
 
