@@ -54,7 +54,6 @@ class PreferenceTests(unittest.TestCase):
             self.enterContext(patch(f"agent_assistant.application.{name}"))
 
         self.enterContext(patch("agent_assistant.application.whisper_backend", return_value="CPU"))
-        self.enterContext(patch("agent_assistant.interfaces.cli._talk"))
         client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client")).return_value
         client.show.return_value.capabilities = ["completion", "thinking"]
         self.enterContext(
@@ -143,9 +142,8 @@ class PreferenceTests(unittest.TestCase):
                 "/think on",
                 "/persona iris",
                 "/tts off",
-                "/mic 7",
-                "/wake",
-                "/v",
+                "/mic USB microphone",
+                "/live",
                 "/model missing",
                 "/reset",
                 "/q",

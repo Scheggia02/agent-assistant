@@ -7,7 +7,6 @@ from agent_assistant.application import Application
 from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.audio.wake import FRAME_MS, MAX_SILENCE_MS, WakeListener
 from agent_assistant.config import PERSONAS
-from agent_assistant.interfaces.cli import main
 
 
 class WakeTests(unittest.TestCase):
@@ -266,28 +265,17 @@ class WakeTests(unittest.TestCase):
             events.append("mute")
             listener.active = False
 
-        with (
-            patch("agent_assistant.application.OllamaClient"),
-            patch("agent_assistant.application.AudioRecorder"),
-            patch("agent_assistant.application.WakeListener") as factory,
-            patch("agent_assistant.interfaces.cli._talk") as window,
-            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
-        ):
-            session.return_value.prompt.side_effect = ["/wake", "/v", "/mute", "/voice", "/q"]
-            listener = factory.return_value
-            listener.start.side_effect = start
-            listener.mute.side_effect = mute
-            window.side_effect = lambda *_: events.append("manual")
-            with (
-                patch("agent_assistant.application.SpeechRecognizer"),
-                patch("agent_assistant.application.SpeechSynthesizer"),
-                patch("agent_assistant.application.Conversation") as chat,
-            ):
-                main(preferences_path=None)
+        app = Application()
+        self.addCleanup(app.stop)
+        app.audio_recorder = AudioRecorder(7)
+        app.wake_listener = listener = Mock(active=True)
+        listener.start.side_effect = start
+        listener.mute.side_effect = mute
 
-            chat.return_value.ask.assert_not_called()
+        def capture():
+            events.append("manual")
 
-        self.assertEqual(
-            events,
-            ["start", "mute", "manual", "start", "mute", "mute", "manual", "mute"],
-        )
+        app.push_to_talk(capture)
+        app.mute()
+        app.push_to_talk(capture)
+        self.assertEqual(events, ["mute", "manual", "start", "mute", "mute", "manual"])

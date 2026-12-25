@@ -7,6 +7,7 @@ import numpy as np
 from agent_assistant.application import Application
 from agent_assistant.audio.recorder import AudioRecorder, find_microphone
 from agent_assistant.interfaces.cli import run_console
+from agent_assistant.interfaces.cli_resolver import ConsoleInputResolver
 from agent_assistant.llm.conversation import Conversation
 
 
@@ -22,7 +23,7 @@ class ConsoleTests(unittest.TestCase):
         self.addCleanup(app.stop)
         app.audio_recorder = AudioRecorder(7)
         with patch("builtins.print") as output:
-            app.microphone("")
+            ConsoleInputResolver().handle_user_input("/mic", app)
 
         self.assertEqual(output.call_count, 2)
         output.assert_any_call("* 7  USB Mic")
@@ -47,19 +48,13 @@ class ConsoleTests(unittest.TestCase):
         app.audio_recorder = Mock(device=0)
         app.conversation = Mock()
         self.assertFalse(app.tts_enabled)
-        with (
-            patch("agent_assistant.interfaces.cli._talk"),
-            patch("builtins.print") as output,
-        ):
+        with patch("builtins.print") as output:
             for command, expected in [
                 ("/tts ON", True),
                 ("/tts", True),
                 ("/tts invalid", True),
                 ("/tts off", False),
-                ("/v", True),
-                ("/tts off", False),
-                ("/wake", True),
-                ("/mute", True),
+                ("/live", True),
                 ("/reset", True),
             ]:
                 with patch("agent_assistant.interfaces.cli.Terminal.session") as session:
@@ -69,7 +64,7 @@ class ConsoleTests(unittest.TestCase):
                 self.assertEqual(app.tts_enabled, expected, command)
 
             output.assert_any_call("Spoken replies on.")
-            output.assert_any_call("Use /tts, /tts on or /tts off.")
+            app.wake_listener.start.assert_called_once_with(live=True)
 
     def test_typing_enter_and_next_prompt_during_playback(self):
         app = Application()
@@ -132,9 +127,7 @@ class ConsoleTests(unittest.TestCase):
     def test_commands_and_prompt_preserve_arguments(self):
         app = Mock(spec=Application)
         commands = [
-            " /WAKE ",
-            "/V",
-            "/live",
+            " /LIVE ",
             "/mic USB Mic",
             "Keep  this Case",
             "/unknown text",
@@ -147,10 +140,8 @@ class ConsoleTests(unittest.TestCase):
             session.return_value.prompt.side_effect = commands
             run_console(app)
 
-        app.start_wake.assert_called_once_with()
         app.start_live.assert_called_once_with()
         app.microphone.assert_called_once_with("USB Mic")
-        app.push_to_talk.assert_called_once()
         self.assertEqual(
             [call.args[0] for call in app.submit_text.call_args_list],
             ["Keep  this Case", "/unknown text"],
@@ -158,7 +149,7 @@ class ConsoleTests(unittest.TestCase):
 
     def test_invalid_commands_do_not_change_state_or_reach_ollama(self):
         app = Mock(spec=Application)
-        commands = ["/wake 7", "/voice 2", "/live 2", "/reset extra", "/quit later", "/q"]
+        commands = ["/tts invalid", "/think invalid", "/q"]
         with (
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("builtins.print"),

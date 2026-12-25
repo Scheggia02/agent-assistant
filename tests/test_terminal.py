@@ -63,7 +63,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_cleanup_on_failure_or_interrupt(self):
         for message in ("Transcribing...", "Agent is thinking..."):
-            with self.assertRaises(KeyboardInterrupt), Terminal.status(message):
+            with self.assertRaises(KeyboardInterrupt), Terminal().status(message):
                 self.assertTrue(self.output.getvalue().endswith(message + "\033[0m"))
                 raise KeyboardInterrupt
 
@@ -72,7 +72,7 @@ class TerminalTests(unittest.TestCase):
     def test_redirected_output_and_single_response(self):
         self.output.isatty = lambda: False
         self.chat.llm.chat.return_value = {"content": "Hi.", "tool_calls": []}
-        with Terminal.status("Transcribing..."):
+        with Terminal().status("Transcribing..."):
             pass
 
         Reply(conversation=self.chat, question="Hey").run()

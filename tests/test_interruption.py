@@ -11,7 +11,6 @@ from agent_assistant.application import Application
 from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.audio.wake import WakeListener
-from agent_assistant.interfaces.cli import main
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.llm.ollama_client import OllamaClient
 from agent_assistant.llm.reply import Reply, SpeechStream
@@ -225,15 +224,19 @@ class InterruptionTests(unittest.TestCase):
                 started.set()
                 turn.stop.wait(2)
 
-        def commands():
-            if not factory.return_value.start.called:
-                return "/wake"
-
-            if calls:
-                return "/quit"
-
-            listener = factory.return_value
-            listener.stop.is_set.return_value = False
+        app = Application()
+        self.addCleanup(app.stop)
+        with (
+            patch("agent_assistant.application.OllamaClient"),
+            patch("agent_assistant.application.AudioRecorder"),
+            patch("agent_assistant.application.WakeListener") as factory,
+            patch("agent_assistant.application.SpeechRecognizer", return_value=recognizer),
+            patch("agent_assistant.application.SpeechSynthesizer"),
+            patch.object(Reply, "run", reply),
+        ):
+            app.start()
+            app.start_wake()
+            factory.return_value.stop.is_set.return_value = False
             send, interrupt = factory.call_args.args[1:]
             first = send(np.ones(16))
             self.assertTrue(started.wait(1))
@@ -241,20 +244,5 @@ class InterruptionTests(unittest.TestCase):
             interrupt()
             first.result(1)
             send(np.ones(16)).result(1)
-            return "/quit"
-
-        with (
-            patch("agent_assistant.application.OllamaClient"),
-            patch("agent_assistant.application.AudioRecorder"),
-            patch("agent_assistant.application.WakeListener") as factory,
-            patch.object(Reply, "run", reply),
-            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
-        ):
-            session.return_value.prompt.side_effect = commands
-            with (
-                patch("agent_assistant.application.SpeechRecognizer", return_value=recognizer),
-                patch("agent_assistant.application.SpeechSynthesizer"),
-            ):
-                main(preferences_path=None)
 
         self.assertEqual(calls, ["first", "next"])

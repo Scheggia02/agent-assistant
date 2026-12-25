@@ -3,19 +3,20 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ctranslate2 as ct
 
 from agent_assistant import hardware
-from agent_assistant.interfaces.cli import main
+from agent_assistant.__main__ import launch
+from agent_assistant.interfaces.terminal import Terminal
 
 
 class HardwareTests(unittest.TestCase):
     @patch.dict(os.environ, WHISPER_ROCM="auto")
     @patch.object(sys, "platform", "win32")
     @patch("os.execv")
-    def test_windows_uses_cuda_without_bash(self, launch):
+    def test_windows_uses_cuda_without_bash(self, execv):
         with (
             patch.object(hardware, "_windows_cuda_paths") as setup,
             patch.object(ct, "get_cuda_device_count", return_value=1),
@@ -25,14 +26,15 @@ class HardwareTests(unittest.TestCase):
             patch("agent_assistant.application.AudioRecorder"),
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer"),
-            patch("agent_assistant.interfaces.cli.run_console") as console,
-            patch("agent_assistant.interfaces.cli.signal.SIGHUP", None, create=True),
+            patch("agent_assistant.__main__.PREFERENCES_PATH", None),
+            patch("agent_assistant.__main__.signal.SIGHUP", None, create=True),
         ):
             hardware.prepare_runtime()
-            main(preferences_path=None)
+            console = Mock()
+            launch(console, Terminal())
             _ = console.call_args.args[0].speech_recognizer
 
-        launch.assert_not_called()
+        execv.assert_not_called()
         setup.assert_called_once()
         load.assert_called_once_with("cublas64_12.dll")
         options = recognizer.call_args.kwargs

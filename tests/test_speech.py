@@ -10,7 +10,7 @@ import numpy as np
 from agent_assistant.application import Application
 from agent_assistant.audio.config import WHISPER_THREADS
 from agent_assistant.audio.recorder import AudioRecorder
-from agent_assistant.interfaces.cli import main, run_console
+from agent_assistant.interfaces.cli import run_console
 from agent_assistant.speech.recognizer import SpeechRecognizer
 from agent_assistant.speech.synthesizer import SpeechSynthesizer
 
@@ -96,16 +96,17 @@ class SpeechTests(unittest.TestCase):
 
     @patch("agent_assistant.hardware.sys.platform", "linux")
     @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
-    @patch("agent_assistant.interfaces.cli.run_console")
     @patch("agent_assistant.application.SpeechRecognizer")
-    def test_whisper_backend_selection(self, recognizer, chat):
+    def test_whisper_backend_selection(self, recognizer):
         for enabled, device, precision in [
             ("0", "cpu", "int8"),
             ("1", "cuda", "float16"),
         ]:
             with patch.dict("os.environ", WHISPER_ROCM=enabled):
-                main(preferences_path=None)
-                _ = chat.call_args.args[0].speech_recognizer
+                app = Application()
+                self.addCleanup(app.stop)
+                app.start()
+                _ = app.speech_recognizer
 
             recognizer.assert_called_with(
                 cpu_threads=WHISPER_THREADS,
@@ -116,16 +117,17 @@ class SpeechTests(unittest.TestCase):
 
     @patch("agent_assistant.application.whisper_backend", new=lambda: "ROCm")
     @patch("agent_assistant.application.SpeechSynthesizer", new=Mock())
-    @patch("agent_assistant.interfaces.cli.run_console")
     @patch("faster_whisper.WhisperModel")
-    def test_turbo_uses_local_model_and_keeps_english_on_fallback(self, model, chat):
+    def test_turbo_uses_local_model_and_keeps_english_on_fallback(self, model):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "model.bin").touch()
             model.side_effect = [RuntimeError("GPU unavailable"), Mock()]
             with patch("agent_assistant.speech.recognizer.TURBO_DIR", root):
-                main(preferences_path=None)
-                recognizer = chat.call_args.args[0].speech_recognizer
+                app = Application()
+                self.addCleanup(app.stop)
+                app.start()
+                recognizer = app.speech_recognizer
 
             self.assertEqual([c.args[0] for c in model.call_args_list], [folder, folder])
             self.assertEqual(model.call_args.kwargs["device"], "cpu")
@@ -180,8 +182,7 @@ class SpeechTests(unittest.TestCase):
 
         model.assert_called_once()
 
-    def test_manual_and_wake_use_the_same_microphone(self):
-        devices = []
+    def test_mic_command_updates_listener_recorder(self):
         app = Application()
         self.addCleanup(app.stop)
         recorder = AudioRecorder(7)
@@ -192,18 +193,14 @@ class SpeechTests(unittest.TestCase):
             patch("agent_assistant.application.AudioRecorder", return_value=recorder) as factory,
             patch("agent_assistant.application.SpeechRecognizer"),
             patch("agent_assistant.application.SpeechSynthesizer"),
-            patch(
-                "agent_assistant.interfaces.cli._talk",
-                side_effect=lambda app: devices.append(app.audio_recorder.device),
-            ),
         ):
-            session.return_value.prompt.side_effect = ["/v", "/mic usb mic", "/voice", "/v", "/q"]
+            session.return_value.prompt.side_effect = ["/mic usb mic", "/q"]
             app.start()
             run_console(app)
 
         factory.assert_called_once_with()
         self.assertIs(app.wake_listener.recorder, recorder)
-        self.assertEqual(devices, [7, 9, 9])
+        self.assertEqual(recorder.device, 9)
         self.assertEqual(app.wake_listener.mic_label, 9)
 
     @patch("faster_whisper.WhisperModel")
@@ -238,24 +235,17 @@ class SpeechTests(unittest.TestCase):
         audio = np.ones(48000, dtype=np.float32) * 0.125
         with (
             patch("faster_whisper.WhisperModel") as model,
-            patch("agent_assistant.application.WakeListener") as listener,
-            patch(
-                "agent_assistant.interfaces.cli._talk",
-                side_effect=lambda app: app.submit_voice(audio).result(2),
-            ),
-            patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("agent_assistant.application.Reply.run") as reply,
+            patch("agent_assistant.application.SpeechSynthesizer"),
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
-            session.return_value.prompt.side_effect = ["/wake", "/v", "/q"]
             transcribe = model.return_value.transcribe
             transcribe.return_value = ([], None)
-            wake = listener.return_value
-            wake.stop.is_set.return_value = False
-            wake.active = False
-            wake.start.side_effect = lambda **kwargs: listener.call_args.args[1](audio).result(2)
-            with patch("agent_assistant.application.SpeechSynthesizer"):
-                main(preferences_path=None)
+            app = Application()
+            self.addCleanup(app.stop)
+            app.start()
+            app.submit_voice(audio, speech_confirmed=True).result(2)
+            app.submit_voice(audio).result(2)
 
         self.assertEqual([c.kwargs["vad_filter"] for c in transcribe.call_args_list], [False, True])
         self.assertIn("Whisper returned no text (1.00s, peak 0.1250)", output.getvalue())
@@ -345,25 +335,13 @@ class SpeechTests(unittest.TestCase):
     def test_playback_failure_is_nonfatal_and_tts_off_silences_typed_reply(self):
         with (
             patch("agent_assistant.application.AudioRecorder"),
-            patch(
-                "agent_assistant.interfaces.cli._talk",
-                side_effect=lambda app: app.submit_voice(np.ones(8)).result(2),
-            ),
             patch("agent_assistant.application.SpeechRecognizer") as recognizer,
             patch("agent_assistant.application.SpeechSynthesizer") as speaker,
             patch("agent_assistant.application.OllamaClient") as llm,
             patch("agent_assistant.interfaces.cli.Terminal.session") as session,
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
-            session.return_value.prompt.side_effect = [
-                "/v",
-                "/voice",
-                "/v",
-                "/v",
-                "/tts off",
-                "typed",
-                "/q",
-            ]
+            session.return_value.prompt.side_effect = ["/tts off", "typed", "/q"]
             recognizer.return_value.transcribe.side_effect = ["", "one", "two", "three"]
             llm.return_value.chat.side_effect = [
                 {"content": "first", "tool_calls": []},
@@ -372,7 +350,13 @@ class SpeechTests(unittest.TestCase):
                 {"content": "typed reply", "tool_calls": []},
             ]
             speaker.return_value.render.side_effect = [OSError("no output"), None]
-            main(preferences_path=None)
+            app = Application()
+            self.addCleanup(app.stop)
+            app.start()
+            app.tts_enabled = True
+            for _ in range(4):
+                app.submit_voice(np.ones(8)).result(2)
+            run_console(app)
 
         self.assertEqual(
             [c.args[0] for c in speaker.return_value.render.call_args_list],

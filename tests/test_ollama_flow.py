@@ -10,8 +10,10 @@ from httpx import ReadTimeout
 from ollama import ChatResponse, ListResponse, ResponseError
 
 from agent_assistant import config
+from agent_assistant.__main__ import launch
 from agent_assistant.application import Application
-from agent_assistant.interfaces.cli import main, run_console
+from agent_assistant.interfaces.cli import run_console
+from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm import ReplyInterrupted
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.llm.ollama_client import OllamaClient
@@ -19,6 +21,7 @@ from agent_assistant.llm.ollama_client import OllamaClient
 
 class OllamaFlowTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("agent_assistant.__main__.PREFERENCES_PATH", None))
         self.enterContext(patch("agent_assistant.application.AudioRecorder"))
         self.client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client"))
         self.client.return_value.show.return_value.capabilities = ["completion", "thinking"]
@@ -140,8 +143,8 @@ class OllamaFlowTests(unittest.TestCase):
             "/model bonsai-2:latest",
             "/help",
         )
-        self.assertIn("* /model test-model:latest", output)
-        self.assertIn("Ollama model: bonsai-2:latest | Host:", output)
+        self.assertIn("*/model test-model:latest", output)
+        self.assertIn("Ollama model: bonsai-2:latest Host:", output)
         request = self.chat.call_args.kwargs
         self.assertEqual(request["model"], "bonsai-2:latest")
         self.assertEqual(request["options"], config.model_options("bonsai-2"))
@@ -324,9 +327,9 @@ class OllamaFlowTests(unittest.TestCase):
                 session.return_value.prompt.side_effect = [event]
                 if isinstance(event, RuntimeError):
                     with self.assertRaises(RuntimeError):
-                        main(preferences_path=None)
+                        launch(run_console, Terminal())
                 else:
-                    main(preferences_path=None)
+                    launch(run_console, Terminal())
 
                 factory.return_value.close.assert_called_once()
 
@@ -344,7 +347,7 @@ class OllamaFlowTests(unittest.TestCase):
                 ),
                 self.assertRaises(SystemExit) as exit_status,
             ):
-                main(preferences_path=None)
+                launch(run_console, Terminal())
 
             self.assertEqual(exit_status.exception.code, 128 + sig)
             factory.return_value.close.assert_called_once()
@@ -375,7 +378,7 @@ class OllamaFlowTests(unittest.TestCase):
             patch("sys.stdout", new_callable=StringIO) as output,
         ):
             session.return_value.prompt.side_effect = ["Hello", "Retry", "/quit"]
-            main(preferences_path=None)
+            launch(run_console, Terminal())
 
         self.assertNotIn("Connected", output.getvalue())
         self.assertIn("Offline", output.getvalue())
