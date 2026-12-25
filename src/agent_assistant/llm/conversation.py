@@ -7,7 +7,7 @@ from threading import Event
 from typing import Any
 
 from agent_assistant.config import REPLY_RESERVE_TOKENS, SEARCH_MAX_ROUNDS, model_options
-from agent_assistant.interfaces.output import Output
+from agent_assistant.interfaces.output import OutputInterface
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm import check_cancelled
 from agent_assistant.llm.ollama_client import OllamaClient
@@ -47,7 +47,7 @@ class Conversation:
     """Keep complete exchanges within the active model’s context budget."""
 
     def __init__(
-        self, llm: OllamaClient, system_prompt: str, *, output: Output | None = None
+        self, llm: OllamaClient, system_prompt: str, *, output: OutputInterface | None = None
     ) -> None:
         self.output = output or Terminal()
         self.llm = llm

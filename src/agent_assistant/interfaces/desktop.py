@@ -91,6 +91,9 @@ class DesktopOutput:
     def write(self, text: str) -> None:
         self.events.put(("text", text, ""))
 
+    def write_secondary_activity(self, text: str) -> None:
+        self.write(text)
+
     def separator(self) -> None:
         pass
 

@@ -5,11 +5,10 @@ import signal
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack
-from pathlib import Path
 
 from agent_assistant.application import Application
 from agent_assistant.hardware import prepare_runtime
-from agent_assistant.interfaces.output import Output
+from agent_assistant.interfaces.output import OutputInterface
 from agent_assistant.preferences import PREFERENCES_PATH
 
 
@@ -17,14 +16,10 @@ def _terminate(signum, _):
     raise SystemExit(128 + signum)
 
 
-def launch(
-    preferences_path: Path | None = PREFERENCES_PATH,
-    *,
-    run: Callable[[Application], None] | None = None,
-    output: Output | None = None,
-) -> None:
+def launch(run: Callable[[Application], None], output: OutputInterface) -> None:
     print("Starting local robot assistant...")
-    app = Application(preferences_path, output=output)
+    app = Application(PREFERENCES_PATH, output=output)
+
     with ExitStack() as cleanup:
         for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
             if sig is not None:
@@ -47,7 +42,7 @@ def main() -> None:
     args = parser.parse_args()
     prepare_runtime(*sys.argv[1:])
 
-    if not (args.overlay or args.gui):  # CLI MODE
+    if not (args.overlay or args.gui):  # CLI Mode (Terminal)
         from agent_assistant.interfaces.cli import run_console
         from agent_assistant.interfaces.terminal import Terminal
 
@@ -59,7 +54,7 @@ def main() -> None:
     except ImportError as error:
         parser.error(f"Install desktop support with uv sync --extra desktop. {error}")
 
-    # DESKTOP AND OVERLAY
+    # Desktop & Overlay Modes
     output = DesktopOutput()
     desktop = Desktop(output, compact=args.overlay)
     launch(run=desktop.run, output=output)

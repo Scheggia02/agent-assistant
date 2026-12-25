@@ -24,7 +24,7 @@ from agent_assistant.config import (
     system_prompt,
 )
 from agent_assistant.hardware import whisper_backend
-from agent_assistant.interfaces.output import AssistantState, Output
+from agent_assistant.interfaces.output import AssistantState, OutputInterface
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.llm.ollama_client import OllamaClient, model_key
@@ -41,7 +41,7 @@ class Application:
     """Coordinate one conversation across text, voice, and playback workers."""
 
     def __init__(
-        self, preferences_path: Path | None = None, *, output: Output | None = None
+        self, preferences_path: Path | None = None, *, output: OutputInterface | None = None
     ) -> None:
         self.output = output or Terminal()
         self._installed: dict[str, str] = {}

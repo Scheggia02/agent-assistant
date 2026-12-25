@@ -126,49 +126,43 @@ class Terminal:
 
         return return_str
 
-    @classmethod
-    def write_secondary_activity(cls, message: str) -> None:
-        print(cls.style_text(message, _GRAY), end="", flush=True)
-
-    @classmethod
-    def clear_status(cls) -> None:
-        if cls._visible:
-            cls._visible = False
+    def clear_status(self) -> None:
+        if self._visible:
+            self._visible = False
             print(_ERASE, end="", flush=True)
 
-    @classmethod
     @contextmanager
-    def status(cls, message: str) -> Generator[None]:
+    def status(self, message: str) -> Generator[None]:
         if message == AssistantState.THINKING:
             message = "- Agent is thinking..."
         elif message == AssistantState.TRANSCRIBING:
             message = "Transcribing..."
 
         if sys.stdout.isatty() and os.getenv("TERM") != "dumb":
-            cls._visible = True
-            print(cls.style_text(message, _GRAY), end="", flush=True)
+            self._visible = True
+            print(self.style_text(message, _GRAY), end="", flush=True)
 
         try:
             yield
         finally:
-            cls.clear_status()
+            self.clear_status()
 
-    @classmethod
-    def begin_reply(cls, name: str, thinking: bool) -> None:
-        cls.clear_status()
+    def begin_reply(self, name: str, thinking: bool) -> None:
+        self.clear_status()
         label = f"- {name or 'Assistant'}{' (Thinking)' if thinking else ''}: "
         print(
-            cls.style_text(label, _BOLD + _MAGENTA),
+            self.style_text(label, _BOLD + _MAGENTA),
             end="",
             flush=True,
         )
 
-    @classmethod
-    def write(cls, text: str) -> None:
-        print(cls.style_text(text, _LIGHT_GRAY), end="", flush=True)
+    def write_secondary_activity(self, text: str) -> None:
+        print(self.style_text(text, _GRAY), end="", flush=True)
 
-    @staticmethod
-    def separator() -> None:
+    def write(self, text: str) -> None:
+        print(self.style_text(text, _LIGHT_GRAY), end="", flush=True)
+
+    def separator(self) -> None:
         width = shutil.get_terminal_size(fallback=(80, 24)).columns
         print("\n\n" + "─" * max(1, width - 1), flush=True)
 

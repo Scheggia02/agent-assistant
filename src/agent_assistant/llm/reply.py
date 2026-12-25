@@ -11,7 +11,7 @@ from queue import SimpleQueue
 from threading import Event
 
 from agent_assistant.audio.playback import ReplyPlayback
-from agent_assistant.interfaces.output import AssistantState, Output
+from agent_assistant.interfaces.output import AssistantState, OutputInterface
 from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm import ReplyInterrupted, check_cancelled
 from agent_assistant.llm.conversation import Conversation
@@ -32,7 +32,7 @@ class Reply:
     stop: Event | None = None
     background_audio: bool = False
     speech: SpeechStream | None = None
-    output: Output = field(default_factory=Terminal)
+    output: OutputInterface = field(default_factory=Terminal)
     _started: bool = field(default=False, init=False)
 
     def run(self) -> str:
@@ -82,7 +82,7 @@ class SpeechStream:
     speaker: SpeechSynthesizer
     worker: ThreadPoolExecutor
     stop: Event = field(default_factory=Event)
-    output: Output = field(default_factory=Terminal)
+    output: OutputInterface = field(default_factory=Terminal)
     _sentences: SimpleQueue[str | None] = field(default_factory=SimpleQueue, init=False)
     _pending: str = field(default="", init=False)
 
