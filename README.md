@@ -124,13 +124,13 @@ Each turn includes the current date in Europe/Rome. For questions about the
 latest information, the assistant strips standalone years added by the model
 unless you included a year in your question.
 
-The assistant shows each query and retrieves up to five snippets. **Raw**
+The assistant shows each query and retrieves up to ten snippets per query. **Raw**
 counts matches returned by DDGS. **Accepted** counts those with a usable
 web link and a nonempty snippet, before duplicate links are removed.
 Zero raw results can also mean DDGS could not parse the provider's page.
 Timeouts and rate limits are reported separately when DDGS identifies them.
 
-The model can refine its query up to three rounds total. Repeated queries
+The model can refine its query up to ten rounds total. Repeated queries
 count toward the limit without contacting Yahoo again. The terminal and chat
 show source links separately. Open chat from the overlay to review them.
 Search never opens the linked pages. Ask for workspace changes separately.

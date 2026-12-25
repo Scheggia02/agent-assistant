@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 from ollama import ChatResponse
 
+from agent_assistant.config import SEARCH_BACKEND, SEARCH_MAX_RESULTS, SEARCH_MAX_ROUNDS
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.llm.ollama_client import OllamaClient
 from agent_assistant.tools import execute_tool
@@ -31,7 +32,9 @@ class SearchTests(unittest.TestCase):
         response = json.loads(execute_tool("search_web", {"query": "  public news  "}))
         self.assertEqual(response["raw_count"], 3)
         results = response["results"]
-        self.provider.assert_called_once_with("public news", backend="yahoo", max_results=5)
+        self.provider.assert_called_once_with(
+            "public news", backend=SEARCH_BACKEND, max_results=SEARCH_MAX_RESULTS
+        )
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["url"], self.url)
         self.assertEqual(len(results[0]["snippet"]), MAX_SNIPPET)
@@ -77,7 +80,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(spoken, [answer])
         output.tool_activity.assert_any_call("Searching the web", "news")
         output.tool_activity.assert_called_with("Search results", "3 raw, 1 accepted")
-        self.assertIn(self.url, output.write.call_args.args[0])
+        self.assertIn(self.url, output.write_secondary_activity.call_args.args[0])
         self.assertNotIn(self.url, answer)
         self.assertEqual(len(chat.history), 2)
         final = local.chat.call_args.kwargs
@@ -150,30 +153,30 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(self.provider.call_count, 2)
         output.tool_activity.assert_any_call("Searching the web", "AMD press releases")
         output.tool_activity.assert_any_call("Search results", "0 raw, 0 accepted")
-        self.assertIn(self.url, output.write.call_args.args[0])
+        self.assertIn(self.url, output.write_secondary_activity.call_args.args[0])
 
     def test_duplicate_search_uses_a_round_and_sources_are_unique(self):
         llm = Mock(model="test", thinking_enabled=False)
         llm.chat.side_effect = [
             self._search("AMD news"),
             self._search(" amd   NEWS "),
-            self._search("AMD chips"),
+            *[self._search(f"AMD chips {i}") for i in range(2, SEARCH_MAX_ROUNDS)],
             {"tool_calls": [], "content": "Answer"},
         ]
         output = Mock()
         chat = Conversation(llm, "system", output=output)
         self.assertEqual(chat.ask("latest news"), "Answer")
-        self.assertEqual(self.provider.call_count, 2)
+        self.assertEqual(self.provider.call_count, SEARCH_MAX_ROUNDS - 1)
         self.assertIsNone(llm.chat.call_args.kwargs["tools"])
-        self.assertEqual(output.write.call_args.args[0].count(self.url), 1)
+        self.assertEqual(output.write_secondary_activity.call_args.args[0].count(self.url), 1)
 
     def test_empty_search_limit(self):
         self.provider.return_value = []
         llm = Mock(model="test", thinking_enabled=False)
-        llm.chat.side_effect = [self._search(q) for q in ("a", "b", "c")]
+        llm.chat.side_effect = [self._search(f"news {i}") for i in range(SEARCH_MAX_ROUNDS)]
         chat = Conversation(llm, "system", output=Mock())
         self.assertIn("couldn't find", chat.ask("latest news"))
-        self.assertEqual(self.provider.call_count, 3)
+        self.assertEqual(self.provider.call_count, SEARCH_MAX_ROUNDS)
 
     def test_block_workspace_calls_during_and_after_search(self):
         llm = Mock(model="test", thinking_enabled=False)

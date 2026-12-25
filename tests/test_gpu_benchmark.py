@@ -90,7 +90,9 @@ class GPUComparisonTests(unittest.TestCase):
 
     @patch.object(gpu, "Client")
     @patch.object(gpu.subprocess, "Popen")
-    def test_cleanup_on_interrupt(self, popen, client):
+    @patch.object(gpu.socket, "socket")
+    def test_cleanup_on_interrupt(self, socket, popen, client):
+        socket.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 12345)
         process = popen.return_value
         process.poll.return_value = None
         client.return_value.__enter__.return_value.list.return_value.models = [

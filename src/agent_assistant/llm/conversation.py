@@ -115,7 +115,10 @@ class Conversation:
         used_workspace = False
         queries: list[str] = []
         sources: dict[str, str] = {}
-        for _ in range(MAX_TOOL_ROUNDS):
+        # Once search starts, its own limit leaves room for a final answer.
+        for round_index in range(MAX_TOOL_ROUNDS + SEARCH_MAX_ROUNDS):
+            if not queries and round_index >= MAX_TOOL_ROUNDS:
+                break
             check_cancelled(stop)
             if queries:
                 # After a search, offer only search until the final answer is due.
