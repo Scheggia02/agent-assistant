@@ -17,7 +17,6 @@ from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.audio.recorder import AudioRecorder, audio_level
 from agent_assistant.config import PERSONAS
 from agent_assistant.interfaces.output import Cue
-from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.personas.base import Persona
 
 FRAME_MS = 80
@@ -251,7 +250,7 @@ class WakeListener:
                 if playing and self.playback is not None:
                     pcm = self.playback.suppress(pcm)
                 if self.detector.predict(pcm):
-                    Terminal.clear_status()
+                    # Terminal.clear_status()
                     print("Wake phrase detected.", flush=True)
                     return True
                 if self.debug and playing:
