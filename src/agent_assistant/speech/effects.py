@@ -1,4 +1,4 @@
-"""Pocket TTS presets. Edit the values here and restart to retune them."""
+"""Voice effect presets. Edit the values here and restart to retune them."""
 
 from functools import lru_cache
 from itertools import pairwise
@@ -19,7 +19,20 @@ from pedalboard import (
 )
 from scipy.signal import butter, sosfilt
 
-EFFECTS = {"A": "Original", "B": "Deep", "C": "Intercom", "D": "Android", "E": "Halo"}
+EFFECTS = {
+    "A": "Original",
+    "B": "Deep",
+    "C": "Intercom",
+    "D": "Android",
+    "E": "Halo",
+    "F": "Soft Focus",
+    "G": "Command",
+    "H": "Broadcast",
+    "I": "Comms",
+    "J": "Warm",
+    "K": "Vintage",
+    "L": "Synthetic",
+}
 
 
 # Preset definitions store settings only. Each sentence gets fresh filter state.
@@ -29,6 +42,10 @@ BASE = (
         Compressor,
         {"threshold_db": -19, "ratio": 2.2, "attack_ms": 14, "release_ms": 100},
     ),
+)
+STUDIO = (
+    (HighpassFilter, {"cutoff_frequency_hz": 78}),
+    (Compressor, {"threshold_db": -21, "ratio": 2.3, "attack_ms": 10, "release_ms": 100}),
 )
 PRESETS = {
     "B": (
@@ -55,6 +72,47 @@ PRESETS = {
             Reverb,
             {"room_size": 0.72, "damping": 0.62, "wet_level": 0.35, "dry_level": 0.96},
         ),
+    ),
+    "F": (
+        *STUDIO,
+        (PeakFilter, {"cutoff_frequency_hz": 340, "gain_db": 2, "q": 0.7}),
+        (PeakFilter, {"cutoff_frequency_hz": 5800, "gain_db": -2.8, "q": 1.2}),
+        (Delay, {"delay_seconds": 0.041, "feedback": 0.08, "mix": 0.07}),
+    ),
+    "G": (
+        *STUDIO,
+        (LowShelfFilter, {"cutoff_frequency_hz": 190, "gain_db": 4}),
+        (PeakFilter, {"cutoff_frequency_hz": 420, "gain_db": -2, "q": 1}),
+        (PeakFilter, {"cutoff_frequency_hz": 2800, "gain_db": 3, "q": 0.8}),
+        (Compressor, {"threshold_db": -25, "ratio": 4, "attack_ms": 6, "release_ms": 85}),
+    ),
+    "H": (
+        *STUDIO,
+        (LowShelfFilter, {"cutoff_frequency_hz": 200, "gain_db": 3}),
+        (PeakFilter, {"cutoff_frequency_hz": 2450, "gain_db": 2.3, "q": 0.9}),
+        (Compressor, {"threshold_db": -24, "ratio": 3, "attack_ms": 8, "release_ms": 95}),
+    ),
+    "I": (
+        *STUDIO,
+        (HighpassFilter, {"cutoff_frequency_hz": 230}),
+        (PeakFilter, {"cutoff_frequency_hz": 1700, "gain_db": 4.5, "q": 1}),
+        (LowpassFilter, {"cutoff_frequency_hz": 5200}),
+        (Delay, {"delay_seconds": 0.012, "feedback": 0.19, "mix": 0.21}),
+    ),
+    "J": (
+        *BASE,
+        (LowShelfFilter, {"cutoff_frequency_hz": 380, "gain_db": 2.5}),
+        (LowpassFilter, {"cutoff_frequency_hz": 6500}),
+    ),
+    "K": (
+        (HighpassFilter, {"cutoff_frequency_hz": 440}),
+        (Distortion, {"drive_db": 12}),
+        (LowpassFilter, {"cutoff_frequency_hz": 3100}),
+    ),
+    "L": (
+        *BASE,
+        (Chorus, {"rate_hz": 0.65, "depth": 0.24, "centre_delay_ms": 8, "mix": 0.32}),
+        (Delay, {"delay_seconds": 0.018, "feedback": 0.3, "mix": 0.18}),
     ),
 }
 
@@ -112,8 +170,11 @@ def _android(x, rate):
     return ANDROID_DRY * x + ANDROID_ROBOT * robot + ANDROID_CONSONANTS * np.asarray(consonants)
 
 
-def apply_effect(x: np.ndarray, rate: int, key: str) -> np.ndarray:
-    if key == "A" or not x.size:
+def apply_effect(x: np.ndarray, rate: int, key: str, intensity: int = 100) -> np.ndarray:
+    """Mix the original voice and the processed signal at the requested percentage."""
+    if not 0 <= intensity <= 100:
+        raise ValueError("Effect intensity must be between 0 and 100")
+    if key == "A" or not intensity or not x.size:
         return x
     if key not in PRESETS:
         raise ValueError(f"Unknown preset {key}")
@@ -139,4 +200,7 @@ def apply_effect(x: np.ndarray, rate: int, key: str) -> np.ndarray:
         np.sqrt(np.mean(x**2)) / max(rms, LEVEL_FLOOR),
         PEAK_LIMIT / max(np.max(np.abs(y)), LEVEL_FLOOR),
     )
+    if intensity < 100:
+        y *= intensity / 100
+        y[: x.size] += x * (1 - intensity / 100)
     return y

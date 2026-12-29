@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 from agent_assistant.speech.synthesizer import SpeechSynthesizer
 from agent_assistant.speech.text import speech_text
 
@@ -33,5 +35,6 @@ class SpeechTextTests(unittest.TestCase):
             for name in ("pocket", "kokoro"):
                 speaker = SpeechSynthesizer(engine=name)
                 with patch.object(speaker, "_" + name) as render:
+                    render.return_value = np.empty(0), 24000
                     speaker.render("**Answer** 6*7=42")
                     render.assert_called_once_with("Answer 6 times 7 equals 42")

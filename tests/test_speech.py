@@ -75,7 +75,7 @@ class SpeechTests(unittest.TestCase):
             llm.return_value.list_models.return_value = ["local"]
             llm.return_value.chat.return_value = {"content": "Ready.", "tool_calls": []}
             app.start()
-            app.change_selection(persona="tars").result(2)
+            app.change_selection(persona="iris").result(2)
             app.tts_enabled = True
             retry = Mock()
             retry.transcribe.return_value = "Again"
@@ -85,6 +85,7 @@ class SpeechTests(unittest.TestCase):
             self.assertIn("missing ASR", error.call_args.args[0])
 
             model = Mock()
+            model.get_voice_style.return_value = np.ones(3, dtype=np.float32)
             model.create.return_value = (np.empty(0), 24000)
             load.side_effect = [OSError("missing TTS"), model]
             self.assertEqual(app.submit_text("Hello").result(2), "Ready.")

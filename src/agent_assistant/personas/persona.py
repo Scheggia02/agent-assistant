@@ -10,7 +10,8 @@ class Persona:
     voice: str
     speed: float
     blend: tuple[tuple[str, float], ...] = ()
-    wake_tokens: str = ""
+    effect: str = "A"
+    intensity: int = 100
 
     @property
     def wake_phrase(self) -> str:

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.config import PERSONAS, SYSTEM_PROMPT, system_prompt
+from agent_assistant.config import DEFAULT_PERSONA, PERSONAS, system_prompt
 from agent_assistant.interfaces.cli import run_console
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.speech.synthesizer import SpeechSynthesizer
@@ -15,7 +15,7 @@ class PersonaTests(unittest.TestCase):
     def setUp(self):
         self.llm = Mock()
         self.llm.chat.return_value = {"content": "Done", "tool_calls": []}
-        self.chat = Conversation(self.llm, SYSTEM_PROMPT)
+        self.chat = Conversation(self.llm, system_prompt(DEFAULT_PERSONA))
         self.speaker = Mock()
         self.interrupt = Mock()
         self.wake = Mock()
@@ -46,10 +46,10 @@ class PersonaTests(unittest.TestCase):
         self.interrupt.assert_not_called()
 
     def test_switch_preserves_history_and_reset_preserves_persona(self):
-        self.commands("remember this", "/persona TARS", "next", "/persona iris", "/reset")
+        self.commands("remember this", "/persona AEGIS", "next", "/persona iris", "/reset")
         messages = self.llm.chat.call_args.args[0]
         self.assertTrue(
-            messages[0]["content"].startswith(system_prompt("tars") + "\n\nCurrent date")
+            messages[0]["content"].startswith(system_prompt("aegis") + "\n\nCurrent date")
         )
         self.assertEqual([m["content"] for m in messages[1:]], ["remember this", "Done", "next"])
         self.assertEqual(self.chat.system_prompt, system_prompt("iris"))
@@ -58,19 +58,51 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(self.interrupt.call_count, 5)  # Two prompts, two switches and reset.
 
     def test_wake_phrase_follows_each_selection(self):
-        for key in ("tars", "iris", "jarvis"):
-            profile = PERSONAS[key]
-            self.assertEqual(
-                profile.wake_tokens.replace(" ", "").replace("▁", " ").strip(),
-                profile.wake_phrase.upper(),
-            )
+        keys = ("iris", "aegis", "metis", "jarvis")
+        output = self.commands(*(f"/persona {key}" for key in keys))
+        phrases = [c.args[0].wake_phrase for c in self.wake.set_persona.call_args_list]
+        self.assertEqual(phrases, ["Hey Iris", "Hey Aegis", "Hey Metis", "Hey Jarvis"])
+        for phrase in phrases:
+            self.assertIn(phrase, output)
 
-        output = self.commands("/persona tars", "/persona iris", "/persona jarvis")
-        self.assertEqual(
-            [c.args[0].wake_phrase for c in self.wake.set_persona.call_args_list],
-            ["Hey TARS", "Hey Iris", "Hey Jarvis"],
-        )
-        self.assertIn("Hey Iris", output)
+    def test_detector_tokenizes_a_new_name_with_the_wake_model(self):
+        from dataclasses import replace
+        from pathlib import Path
+
+        from agent_assistant.audio.wake import NameDetector
+
+        def read_keywords(**kwargs):
+            return Path(kwargs["keywords_file"]).read_text(encoding="utf-8")
+
+        with (
+            patch("pathlib.Path.is_file", return_value=True),
+            patch("sentencepiece.SentencePieceProcessor") as tokenizer,
+            patch("sherpa_onnx.KeywordSpotter", side_effect=read_keywords),
+        ):
+            encode = tokenizer.return_value.encode_as_pieces
+            encode.return_value = ["▁HE", "Y", "▁N", "OVA"]
+            detector = NameDetector(replace(PERSONAS["jarvis"], name="Nova"), 0.1)
+            encode.assert_called_once_with("HEY NOVA")
+            self.assertEqual(detector.model, "▁HE Y ▁N OVA\n")
+
+    @patch("agent_assistant.speech.synthesizer.apply_effect")
+    def test_effect_follows_persona_on_both_engines(self, effect):
+        speaker = SpeechSynthesizer()
+        samples = np.ones(100, dtype=np.float32)
+        with (
+            patch.object(speaker, "_pocket", return_value=(samples, 24000)),
+            patch.object(speaker, "_kokoro", return_value=(samples, 24000)),
+        ):
+            for key, preset in (
+                ("metis", "F"),
+                ("iris", "A"),
+                ("aegis", "G"),
+                ("jarvis", "C"),
+            ):
+                speaker.select_voice(PERSONAS[key])
+                speaker.render("Ready.")
+                effect.assert_called_once_with(samples, 24000, preset, 100)
+                effect.reset_mock()
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_blends_cache_styles_and_restore_original(self, exists):
@@ -92,15 +124,16 @@ class PersonaTests(unittest.TestCase):
         np.testing.assert_allclose(first["voice"], 1)
         self.assertIs(first["voice"], second["voice"])
         self.assertGreater(second["speed"], first["speed"])
-        speaker.select_voice(PERSONAS["tars"])
+        speaker.select_voice(PERSONAS["aegis"])
         speaker._kokoro("Ready?")
-        model.create.assert_called_with("Ready?", voice="am_michael", lang="en-us", speed=1.0)
+        self.assertEqual(model.create.call_args.kwargs["lang"], "en-us")
+        self.assertIsNot(model.create.call_args.kwargs["voice"], first["voice"])
 
     def test_missing_voice_keeps_current_prompt(self):
         self.speaker.select_voice.side_effect = FileNotFoundError("missing voice")
         self.assertIn("Keeping Jarvis", self.commands("/persona iris"))
         self.wake.set_persona.assert_not_called()
-        self.assertEqual(self.chat.system_prompt, SYSTEM_PROMPT)
+        self.assertEqual(self.chat.system_prompt, system_prompt(DEFAULT_PERSONA))
 
     @patch("pathlib.Path.is_file", return_value=True)
     def test_voice_changes_reuse_kokoro_and_echo_reference(self, exists):
@@ -108,8 +141,8 @@ class PersonaTests(unittest.TestCase):
         self.enterContext(patch("kokoro_onnx.Kokoro"))
         speaker = SpeechSynthesizer(engine="pocket")
         reference = speaker.playback
-        speaker.select_voice(PERSONAS["tars"])
-        self.assertEqual(speaker.voice, "am_michael")
+        speaker.select_voice(PERSONAS["aegis"])
+        self.assertEqual(speaker.voice, "am_onyx")
         speaker.model = model = Mock()
         speaker.select_voice(PERSONAS["iris"])
         self.assertIs(speaker.model, model)

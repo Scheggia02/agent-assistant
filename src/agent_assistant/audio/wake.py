@@ -22,9 +22,9 @@ from agent_assistant.audio.config import (
 )
 from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.audio.recorder import AudioRecorder, audio_level
-from agent_assistant.config import PERSONAS
+from agent_assistant.config import DEFAULT_PERSONA, PERSONAS
 from agent_assistant.interfaces.output import Cue
-from agent_assistant.personas.base import Persona
+from agent_assistant.personas.persona import Persona
 
 LIVE_PREROLL_MS = 400
 LIVE_START_FRAMES = 2
@@ -39,7 +39,7 @@ VAD_FRAME_SAMPLES = 640
 
 # Sherpa keyword spotting.
 KEYWORD_THREADS = 1
-KEYWORD_PATHS = 8
+KEYWORD_PATHS = 16  # Keep less common names like Metis in the search.
 KEYWORD_SCORE = 3.5
 
 CUE_HZ = 880
@@ -87,16 +87,19 @@ class NameDetector:
     """Listen for the active persona’s wake phrase."""
 
     def __init__(self, profile: Persona, threshold: float) -> None:
+        from sentencepiece import SentencePieceProcessor
         from sherpa_onnx import KeywordSpotter
 
         folder = KEYWORD_MODEL
-        if not (folder / "tokens.txt").is_file():
+        if not all((folder / name).is_file() for name in ("tokens.txt", "bpe.model")):
             raise FileNotFoundError("Run bash scripts/setup_wake.sh for named wake phrases")
         suffix = "-epoch-12-avg-2-chunk-16-left-64.onnx"
+        tokenizer = SentencePieceProcessor(model_file=str(folder / "bpe.model"))
+        pieces = tokenizer.encode_as_pieces(profile.wake_phrase.upper())
         # Sherpa reads the tokenized phrase from a file during initialization.
         with TemporaryDirectory() as folder_tmp:
             keywords = Path(folder_tmp) / "keywords.txt"
-            keywords.write_text(profile.wake_tokens + "\n", encoding="utf-8")
+            keywords.write_text(" ".join(pieces) + "\n", encoding="utf-8")
             self.model = KeywordSpotter(
                 tokens=str(folder / "tokens.txt"),
                 encoder=str(folder / ("encoder" + suffix)),
@@ -151,7 +154,7 @@ class WakeListener:
         self.send = send
         self.stop = Event()
         self.thread = None
-        self.profile = PERSONAS["jarvis"]
+        self.profile = PERSONAS[DEFAULT_PERSONA]
         self.detector = None
         self.vad = None
         self.report_input = True

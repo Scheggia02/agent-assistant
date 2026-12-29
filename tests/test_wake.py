@@ -51,10 +51,10 @@ class WakeTests(unittest.TestCase):
 
     def test_switch_while_muted_stays_muted(self):
         with patch.object(self.wake, "start") as start:
-            self.wake.set_persona(PERSONAS["tars"])
+            self.wake.set_persona(PERSONAS["metis"])
             start.assert_not_called()
 
-        self.assertEqual(self.wake.profile.wake_phrase, "Hey TARS")
+        self.assertEqual(self.wake.profile.wake_phrase, "Hey Metis")
 
     @patch("agent_assistant.audio.wake.sd.InputStream")
     def test_native_callback_buffers_are_copied_and_reframed(self, stream):
