@@ -31,6 +31,7 @@ class OllamaClient:
         self.thinking_requested = DEFAULT_THINKING
         self.client = Client(host=host, timeout=OLLAMA_TIMEOUT_SECONDS)
         self.capabilities: frozenset[str] = frozenset()
+        self.context_limit: int | None = None
         self.model = ""
         if model:
             try:
@@ -65,13 +66,14 @@ class OllamaClient:
     def set_model(self, model_name: str) -> None:
         # The order matters. We validate the new model before unloading
         # the current one. If validation fails, the current model remains available.
-        capabilities = self._get_capabilities(model_name) if model_name else frozenset()
+        capabilities, limit = self._model_info(model_name) if model_name else (frozenset(), None)
 
         self._unload()
         self.model = model_name
         self.capabilities = capabilities
+        self.context_limit = limit
 
-    def _get_capabilities(self, model_name: str) -> frozenset[str]:
+    def _model_info(self, model_name: str) -> tuple[frozenset[str], int | None]:
         """Return the capabilities of a compatible local chat model."""
         if model_key(model_name.lower()).endswith(("-cloud", ":cloud")):
             raise ValueError("Select a local model.")
@@ -82,7 +84,9 @@ class OllamaClient:
         if not info.modelinfo or "completion" not in capabilities:
             raise ValueError(f"{model_name} is not a supported local chat model.")
 
-        return capabilities
+        architecture = info.modelinfo.get("general.architecture")
+        limit = info.modelinfo.get(f"{architecture}.context_length")
+        return capabilities, limit if isinstance(limit, int) else None
 
     def _unload(self) -> None:
         if not self._used:

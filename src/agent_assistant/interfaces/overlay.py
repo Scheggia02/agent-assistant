@@ -31,7 +31,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
-from agent_assistant.interfaces.chat import ConfirmationPanel
+from agent_assistant.interfaces.chat import ConfirmationPanel, draw_microphone
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.theme import (
     BACKGROUND,
@@ -388,10 +388,7 @@ class Overlay(QWidget):
 
             painter.fillPath(path, QColor(ICON_INK))
         else:
-            painter.drawRoundedRect(QRectF(-3.5, -9.5, 7, 12), 3.5, 3.5)
-            painter.drawArc(QRectF(-7, -6.5, 14, 14), 180 * 16, 180 * 16)
-            painter.drawLine(0, 8, 0, 10)
-            painter.drawLine(-4, 10, 4, 10)
+            draw_microphone(painter)
             if self.state == State.MUTED:
                 painter.drawLine(-8, -8, 8, 8)
 

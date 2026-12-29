@@ -2,32 +2,36 @@
 
 from functools import cache
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import (
-    QCloseEvent,
     QColor,
+    QDesktopServices,
     QFont,
+    QHideEvent,
+    QIcon,
+    QKeyEvent,
+    QPainter,
+    QPen,
+    QPixmap,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from agent_assistant.config import PERSONAS
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.theme import (
+    AMBER,
     CHAT_STYLE,
     DIM,
     ERROR,
@@ -38,15 +42,32 @@ from agent_assistant.interfaces.theme import (
     state_label,
 )
 
-# One name per microphone mode, used here and in the overlay menu. The
-# order matches the app's mode index: mute, wake word, live.
-MODE_LABELS = ("Push to talk", "Wake word", "Always listening")
-
-_WAIT_TIP = "Available when the current reply finishes"
-
 # Vertical rhythm of the conversation, in pixels.
 _TURN_GAP = 18  # Above each new speaker.
 _BODY_GAP = 4  # Between a speaker's name and their message.
+
+
+def draw_microphone(painter: QPainter) -> None:
+    """Draw the shared microphone glyph around the painter origin."""
+    painter.drawRoundedRect(QRectF(-3.5, -9.5, 7, 12), 3.5, 3.5)
+    painter.drawArc(QRectF(-7, -6.5, 14, 14), 180 * 16, 180 * 16)
+    painter.drawLine(0, 8, 0, 10)
+    painter.drawLine(-4, 10, 4, 10)
+
+
+def _mic_icon() -> QIcon:
+    icon = QIcon()
+    for state, color in ((QIcon.State.Off, TEXT_PRIMARY), (QIcon.State.On, ERROR)):
+        pixmap = QPixmap(48, 48)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        with QPainter(pixmap) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(24, 24)
+            painter.scale(2, 2)
+            painter.setPen(QPen(QColor(color), 2))
+            draw_microphone(painter)
+        icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
+    return icon
 
 
 def _button(text: str, *, role: str = "") -> QPushButton:
@@ -57,19 +78,6 @@ def _button(text: str, *, role: str = "") -> QPushButton:
 
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
-
-
-def _field(label: str, widget: QWidget) -> QVBoxLayout:
-    """A small caption above a control, for the settings panel."""
-    column = QVBoxLayout()
-    column.setSpacing(4)
-    caption = QLabel(label)
-    caption.setObjectName("field")
-    caption.setBuddy(widget)
-    widget.setAccessibleName(label)
-    column.addWidget(caption)
-    column.addWidget(widget)
-    return column
 
 
 @cache
@@ -83,6 +91,40 @@ def _char_format(color: str, pixel_size: int, *, bold: bool = False) -> QTextCha
     fmt.setFont(font)
     fmt.setForeground(QColor(color))
     return fmt
+
+
+def _open_source(url: QUrl) -> None:
+    if url.isValid() and url.scheme() in ("http", "https") and url.host():
+        QDesktopServices.openUrl(url)
+
+
+class MessageEntry(QTextEdit):
+    """Grow with the draft up to five lines, then scroll."""
+
+    send = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("entry")
+        self.setAcceptRichText(False)
+        self.setTabChangesFocus(True)
+        self.setAccessibleName("Message")
+        self.setToolTip("Enter to send · Shift+Enter for a new line")
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self._fit()
+
+    def _fit(self) -> None:
+        height = int(self.document().size().height())
+        self.setFixedHeight(max(36, min(height + 8, self.fontMetrics().lineSpacing() * 5 + 16)))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.textCursor().insertBlock()
+            elif not event.isAutoRepeat():
+                self.send.emit()
+            return
+        super().keyPressEvent(event)
 
 
 class ConfirmationPanel(QWidget):
@@ -111,17 +153,15 @@ class ConfirmationPanel(QWidget):
 class ChatWindow(QWidget):
     """Full chat view. Model output is always shown as plain text."""
 
-    cancel_hold = Signal()  # The window lost focus during push-to-talk.
-    close_requested = Signal()  # Closed by the user; the app only hides it.
+    hidden = Signal()
     send_requested = Signal()  # Send clicked, or Enter with text to send.
     stop_requested = Signal()  # Stop clicked while a reply is running.
 
-    def __init__(self, models: list[str]) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.quitting = False  # Set by the app so Quit can really close.
         self.busy = False  # A reply, recording or model switch is running.
         self._can_stop = False
-        self._activity: tuple[bool, bool, bool] | None = None
+        self._activity: tuple[bool, bool, bool, bool] | None = None
 
         self.setWindowTitle("Agent Assistant")
         self.setStyleSheet(CHAT_STYLE)
@@ -132,18 +172,23 @@ class ChatWindow(QWidget):
         column.setContentsMargins(24, 20, 24, 20)
         column.setSpacing(14)
         column.addLayout(self._build_header())
-        self.settings_panel = self._build_settings(models)
-        self.settings_panel.hide()
-        self.settings_button.toggled.connect(self.settings_panel.setVisible)
-        column.addWidget(self.settings_panel)
         self.history = self._build_history()
         column.addWidget(self.history, 1)
         self.confirmation = ConfirmationPanel(self)
         column.addWidget(self.confirmation)
+        self.warning = QLabel()
+        self.warning.setStyleSheet(f"color: {AMBER}; font-size: 13px;")
+        self.warning.setWordWrap(True)
+        self.warning.hide()
+        column.addWidget(self.warning)
         column.addWidget(self._build_composer())
 
         self._sync_action()
         self.entry.setFocus()
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self.hidden.emit()
+        super().hideEvent(event)
 
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
@@ -161,52 +206,26 @@ class ChatWindow(QWidget):
         header.addLayout(identity)
         header.addStretch()
 
+        self.info = _button("Info", role="quiet")
+        self.info.setAccessibleName("Model and context usage")
+        self.info.setToolTip("Model and context usage")
+
         self.settings_button = _button("Settings", role="quiet")
-        self.settings_button.setCheckable(True)
 
         self.clear = _button("New chat", role="quiet")
 
         self.overlay = _button("Overlay", role="quiet")
         self.overlay.setToolTip("Switch to the floating overlay")
 
-        for button in (self.settings_button, self.clear, self.overlay):
+        for button in (self.info, self.settings_button, self.clear, self.overlay):
             header.addWidget(button)
 
         return header
 
-    def _build_settings(self, models: list[str]) -> QFrame:
-        panel = QFrame()
-        panel.setObjectName("settings")
-        row = QHBoxLayout(panel)
-        row.setContentsMargins(14, 10, 14, 12)
-        row.setSpacing(12)
-
-        self.persona = QComboBox()
-        for key, profile in PERSONAS.items():
-            self.persona.addItem(profile.name, key)
-
-        self.model = QComboBox()
-        self.model.addItems(models)
-        self.model.setPlaceholderText("Choose a model")
-        self.model.setMinimumWidth(150)
-        self.model.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-
-        self.mode = QComboBox()
-        self.mode.addItems(MODE_LABELS)
-
-        row.addLayout(_field("Persona", self.persona))
-        row.addLayout(_field("Model", self.model), 1)
-        row.addLayout(_field("Microphone", self.mode))
-
-        self.speech = QCheckBox("Speak replies")
-        row.addWidget(self.speech, 0, Qt.AlignmentFlag.AlignBottom)
-        return panel
-
-    def _build_history(self) -> QTextEdit:
-        history = QTextEdit()
-        history.setReadOnly(True)
+    def _build_history(self) -> QTextBrowser:
+        history = QTextBrowser()
+        history.setOpenLinks(False)
+        history.anchorClicked.connect(_open_source)
         history.setAccessibleName("Conversation")
         history.setPlaceholderText("Ask me anything.")
         return history
@@ -218,14 +237,16 @@ class ChatWindow(QWidget):
         row.setContentsMargins(10, 6, 6, 6)
         row.setSpacing(6)
 
-        self.entry = QLineEdit()
-        self.entry.setPlaceholderText("Message your assistant")
-        self.entry.setAccessibleName("Message")
-        self.entry.returnPressed.connect(self.send_requested.emit)
+        self.entry = MessageEntry()
+        self.entry.send.connect(self.send_requested.emit)
         self.entry.textChanged.connect(self._sync_action)
 
-        self.mic = _button("Hold to talk")
-        self.mic.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mic = _button("")
+        self.mic.setObjectName("mic")
+        self.mic.setIcon(_mic_icon())
+        self.mic.setIconSize(QSize(24, 24))
+        self.mic.setFixedSize(40, 40)
+        self.mic.setCheckable(True)
 
         self.action = _button("Send", role="primary")
         self.action.setMinimumWidth(76)
@@ -242,33 +263,45 @@ class ChatWindow(QWidget):
         self.setWindowTitle(name)
         self.entry.setPlaceholderText(f"Message {name}")
 
-    def display(self, state: State) -> None:
+    def display(self, state: State, label: str = "") -> None:
         """Show ``state`` in the header's status line."""
-        self.status.setText(f"●  {state_label(state)}")
-        self.status.setStyleSheet(f"color: {STATE_COLORS.get(state, DIM)};")
-        held = self.mic.isDown()
-        self.mic.setText("Release to send" if held else "Hold to talk")
+        text = f"●  {label or state_label(state)}"
+        if self.status.text() == text:
+            return
 
-    def set_activity(self, *, busy: bool, switching: bool, recording: bool) -> None:
+        self.status.setText(text)
+        self.status.setStyleSheet(f"color: {STATE_COLORS.get(state, DIM)};")
+
+    def set_activity(
+        self, *, busy: bool, switching: bool, recording: bool, hands_free: bool
+    ) -> None:
         """Lock what can't change mid-turn and flip Send to Stop."""
-        activity = busy, switching, recording
+        self.mic.setChecked(recording or hands_free)
+        activity = busy, switching, recording, hands_free
         if activity == self._activity:
             return
 
         self._activity = activity
-        for widget in (self.clear, self.model, self.persona):
-            widget.setEnabled(not busy)
-            widget.setToolTip(_WAIT_TIP if busy else "")
-
-        for widget in (self.mic, self.speech):
-            widget.setEnabled(not switching)
-
-        self.mode.setEnabled(not recording and not switching)
-
+        tip = "Send recording" if recording else "Start recording"
+        if hands_free:
+            tip = "Mute hands-free input"
+        self.mic.setToolTip(tip)
+        self.mic.setAccessibleName(tip)
+        self.clear.setEnabled(not busy)
+        self.mic.setEnabled(not switching)
+        self.overlay.setEnabled(not recording)
         self.busy, self._can_stop = busy, not switching
         self._sync_action()
 
-    def append(self, text: str, *, label: str = "", error: bool = False) -> None:
+    def append(
+        self,
+        text: str,
+        *,
+        label: str = "",
+        error: bool = False,
+        secondary: bool = False,
+        url: str = "",
+    ) -> None:
         """Start a labelled turn or continue a streamed message, preserving selection."""
         bar = self.history.verticalScrollBar()
         follow = bar.value() >= bar.maximum() - 3
@@ -281,8 +314,18 @@ class ChatWindow(QWidget):
             cursor.insertText(label, _char_format(color, 12, bold=True))
             self._new_block(cursor, _BODY_GAP)
 
-        color = ERROR if error else TEXT_PRIMARY
-        cursor.insertText(text, _char_format(color, 15))
+        if secondary:
+            self._new_block(cursor, _BODY_GAP)
+            fmt = QTextCharFormat(_char_format(DIM, 13))
+            if url:
+                fmt.setAnchor(True)
+                fmt.setAnchorHref(url)
+                fmt.setFontUnderline(True)
+                fmt.setToolTip(url)
+            cursor.insertText(text.strip(), fmt)
+        else:
+            color = ERROR if error else TEXT_PRIMARY
+            cursor.insertText(text, _char_format(color, 15))
 
         if follow:
             bar.setValue(bar.maximum())
@@ -295,9 +338,9 @@ class ChatWindow(QWidget):
         """Make the action button match the current activity."""
         if self.busy:
             text, role, enabled = "Stop", "stop", self._can_stop
-            tip = "Stop the reply (Esc)"
+            tip = "Stop reply or discard recording (Esc)"
         else:
-            has_text = bool(self.entry.text().strip())
+            has_text = bool(self.entry.toPlainText().strip())
             text, role, enabled = "Send", "primary", has_text
             tip = "Send (Enter)"
 
@@ -318,19 +361,3 @@ class ChatWindow(QWidget):
         else:
             block.setTopMargin(top_margin)
             cursor.insertBlock(block)
-
-    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
-        # Losing focus must not leave the microphone recording.
-        inactive = not self.isActiveWindow()
-        if event.type() == QEvent.Type.ActivationChange and inactive:
-            self.cancel_hold.emit()
-
-        super().changeEvent(event)
-
-    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        if self.quitting:
-            event.accept()
-            return
-
-        event.ignore()
-        self.close_requested.emit()

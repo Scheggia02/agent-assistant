@@ -7,25 +7,28 @@ import re
 from collections.abc import Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
+from pathlib import Path
 from queue import SimpleQueue
 from time import monotonic
 
 import sounddevice as sd
-from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtCore import QPoint, QProcess, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication, QMenu, QToolTip
 
 from agent_assistant.application import Application
-from agent_assistant.config import PERSONAS
-from agent_assistant.interfaces.chat import MODE_LABELS, ChatWindow
+from agent_assistant.config import PERSONAS, REPLY_RESERVE_TOKENS
+from agent_assistant.interfaces.chat import ChatWindow
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.output import Cue
 from agent_assistant.interfaces.overlay import Overlay
 from agent_assistant.interfaces.push_to_talk import HoldToTalk
+from agent_assistant.interfaces.settings import MODE_LABELS, SettingsDialog
 from agent_assistant.interfaces.theme import style_menu
 
 _log = logging.getLogger(__name__)
 
+SHORTCUT_TIMEOUT_MS = 60_000  # Discard capture if a global key release is lost.
 IDLE_MS = 140  # Poll interval while nothing is happening.
 ACTIVE_MS = 40  # Poll interval while audio or a reply is live.
 ERROR_SECONDS = 6.0  # Long enough to read the attention pill.
@@ -91,8 +94,8 @@ class DesktopOutput:
     def write(self, text: str) -> None:
         self.events.put(("text", text, ""))
 
-    def write_secondary_activity(self, text: str) -> None:
-        self.write(text)
+    def write_secondary_activity(self, text: str, *, url: str = "") -> None:
+        self.events.put(("secondary", text, url))
 
     def separator(self) -> None:
         pass
@@ -122,7 +125,7 @@ class Desktop:
     def __init__(self, output: DesktopOutput, *, compact: bool) -> None:
         self.output = output
         self.compact = compact
-        self.settings: Future[None] | None = None
+        self.selection_job: Future[None] | None = None
         self.completed: Future | None = None
         self.confirm_command: str | None = None
         self.muted = False
@@ -135,8 +138,7 @@ class Desktop:
 
         self.qt = qt
         self.qt.setApplicationName("Agent Assistant")
-        # Closing the chat returns to the overlay; quitting is explicit.
-        self.qt.setQuitOnLastWindowClosed(False)
+        self.qt.setQuitOnLastWindowClosed(True)
         self.timer = QTimer()
         self.timer.timeout.connect(self._poll)
 
@@ -148,6 +150,10 @@ class Desktop:
             self.timer.stop()
             self.hold.release(send=False, closing=True)
             self.app.interrupt()
+            self.settings.shortcut.setChecked(False)
+            if self.portal.state() != QProcess.ProcessState.NotRunning:
+                self.portal.kill()
+                self.portal.waitForFinished(1000)
 
     def _setup(self, app: Application) -> None:
         self.app = app
@@ -157,17 +163,36 @@ class Desktop:
         overlay.stop_requested.connect(self._stop)
         overlay.open_chat.connect(lambda: self._show(False))
 
-        self.chat = chat = ChatWindow(app.models)
+        self.chat = chat = ChatWindow()
+        self.settings = settings = SettingsDialog(chat, app)
+        chat.settings_button.clicked.connect(settings.present)
+        chat.hidden.connect(settings.hide)
+        settings.model.textActivated.connect(lambda name: self._select(model=name))
+        settings.persona.activated.connect(
+            lambda i: self._select(persona=settings.persona.itemData(i))
+        )
+        settings.mode.activated.connect(self._mode)
+        settings.thinking.clicked.connect(self._update_warning)
+        settings.shortcut.clicked.connect(self._set_shortcut)
+
+        self.portal = QProcess(chat)
+        self.portal.readyReadStandardOutput.connect(self._shortcut_events)
+        self.portal.finished.connect(self._shortcut_closed)
+        self.portal.errorOccurred.connect(self._shortcut_closed)
+        self.shortcut_held = False
+        self.hold_timeout = QTimer(chat)
+        self.hold_timeout.setSingleShot(True)
+        self.hold_timeout.timeout.connect(self._cancel_shortcut)
         chat.send_requested.connect(self._send)
         chat.stop_requested.connect(self._stop)
         chat.clear.clicked.connect(self._reset)
-        chat.speech.clicked.connect(self._speech)
         chat.overlay.clicked.connect(lambda: self._show(True))
-        chat.model.textActivated.connect(lambda name: self._select(model=name))
-        chat.persona.activated.connect(lambda i: self._select(persona=chat.persona.itemData(i)))
-        chat.mode.activated.connect(self._mode)
-        chat.cancel_hold.connect(lambda: self.hold.release(send=False))
-        chat.close_requested.connect(lambda: self._show(True))
+        self.warning_timer = QTimer(chat)
+        self.warning_timer.setSingleShot(True)
+        self.warning_timer.setInterval(120)
+        self.warning_timer.timeout.connect(self._update_warning)
+        chat.entry.textChanged.connect(self.warning_timer.start)
+        chat.info.clicked.connect(self._model_info)
         QShortcut(QKeySequence("Esc"), chat, self._stop)
         QShortcut(QKeySequence("Ctrl+Q"), chat, self._quit)
 
@@ -175,15 +200,11 @@ class Desktop:
             panel.approve.clicked.connect(lambda: self._decide(True))
             panel.reject.clicked.connect(lambda: self._decide(False))
 
-        # Both push-to-talk buttons drive the same recording.
-        for mic in (chat.mic, overlay.mic_button):
-            mic.pressed.connect(self._press)
-            mic.released.connect(self._release)
+        chat.mic.clicked.connect(self._toggle_mic)
+        overlay.mic_button.pressed.connect(self._press)
+        overlay.mic_button.released.connect(self._release)
 
         self._selection()
-        if not app.conversation.llm.model:
-            chat.settings_button.setChecked(True)
-
         self._show(self.compact)
 
     def _show(self, compact: bool) -> None:
@@ -200,17 +221,18 @@ class Desktop:
             self.chat.activateWindow()
             self.chat.entry.setFocus()
             self.overlay.hide()
+            if not self.app.conversation.llm.model:
+                self.settings.present()
 
         self.last_state = None
         self._poll()
 
     def _quit(self) -> None:
-        self.chat.quitting = True  # Let the chat window close for real.
         self.qt.quit()
 
     def _menu(self, point: QPoint) -> None:
         menu = QMenu(self.overlay)
-        idle = not self.hold.active and self.settings is None
+        idle = not self.hold.active and self.selection_job is None
 
         menu.addAction("Open chat", lambda: self._show(False))
 
@@ -225,6 +247,12 @@ class Desktop:
             action.setChecked(current_mode == index)
             action.setEnabled(idle)
             action.triggered.connect(lambda checked=False, i=index: self._mode(i))
+
+        if not self.settings.shortcut.isHidden():
+            shortcut = menu.addAction(self.settings.shortcut.text())
+            shortcut.setCheckable(True)
+            shortcut.setChecked(self.settings.shortcut.isChecked())
+            shortcut.triggered.connect(self.settings.shortcut.click)
 
         personas = menu.addMenu("Persona")
         personas.setEnabled(idle)
@@ -241,6 +269,63 @@ class Desktop:
         menu.exec(point)
         menu.deleteLater()
 
+    def _set_shortcut(self, enabled: bool) -> None:
+        if enabled:
+            self.settings.shortcut.setText("Assigning shortcut…")
+            helper = Path(__file__).with_name("_portal.py")
+            self.portal.start("/usr/bin/python3", ["-I", "-u", str(helper)])
+        else:
+            self._cancel_shortcut()
+            self.portal.kill()
+
+    def _shortcut_closed(self) -> None:
+        self.settings.shortcut.setText("Global push-to-talk")
+        if self.settings.shortcut.isChecked():
+            self.settings.shortcut.setChecked(False)
+            self._cancel_shortcut()
+            detail = (
+                bytes(self.portal.readAllStandardError().data()).decode(errors="replace").strip()
+            )
+            if detail == "Desktop shortcut request cancelled.":
+                return
+            _log.warning("Global shortcut disabled: %s", detail)
+            self._error(
+                "Check desktop permissions and system Python Gio.", title="Shortcut unavailable"
+            )
+
+    def _shortcut_events(self) -> None:
+        while self.portal.canReadLine():
+            line = bytes(self.portal.readLine().data()).decode(errors="replace").strip()
+            if self.settings.shortcut.isChecked():
+                self._shortcut_event(line)
+
+    def _shortcut_event(self, line: str) -> None:
+        if line.startswith("ready "):
+            self.settings.shortcut.setText(line.removeprefix("ready "))
+        elif line == "press":
+            if self.hold.active or self.selection_job or self.app.conversation.pending_command:
+                return
+            self.shortcut_held = True
+            self._press()
+            self.shortcut_held = self.hold.active
+            if self.shortcut_held:
+                self.hold_timeout.start(SHORTCUT_TIMEOUT_MS)
+        elif line == "release" and self.shortcut_held:
+            self.shortcut_held = False
+            self.hold_timeout.stop()
+            self._release()
+
+    def _cancel_shortcut(self) -> None:
+        if self.shortcut_held:
+            self._stop()
+
+    def _update_warning(self) -> None:
+        draft = self.chat.entry.toPlainText().strip()
+        chat = self.app.conversation
+        message = chat.context_warning(draft) if chat.llm.model else ""
+        self.chat.warning.setText(message)
+        self.chat.warning.setVisible(bool(message))
+
     def _mode_index(self) -> int:
         listener = self.app.wake_listener
         return (2 if listener.live else 1) if listener.active else 0
@@ -255,27 +340,33 @@ class Desktop:
 
         self._poll()
 
-    def _speech(self, checked: bool) -> None:
-        self.app.tts_enabled = checked
-        self.app.remember(tts_enabled=checked)
+    def _model_info(self) -> None:
+        conversation = self.app.conversation
+        llm = conversation.llm
+        used, limit = conversation.context_usage()
+        lines = [
+            f"Model   {llm.model}",
+            f"Session   ≈{used:,} / {limit:,} tokens ({used / limit:.0%})",
+            f"Reply reserve   {REPLY_RESERVE_TOKENS:,} tokens",
+        ]
+        if llm.context_limit:
+            lines.append(f"Model maximum   {llm.context_limit:,} tokens")
+        lines.append("Capabilities   " + ", ".join(sorted(llm.capabilities)))
+        button = self.chat.info
+        QToolTip.showText(button.mapToGlobal(button.rect().bottomLeft()), "\n".join(lines), button)
 
     def _selection(self) -> None:
-        """Mirror the app's model and persona in the chat window."""
+        """Refresh both windows after a model or persona change."""
+        self.settings.sync_selection()
         name = self.app.conversation.llm.model
-        index = self.chat.model.findText(name)
-        if name and index < 0:
-            index = self.chat.model.count()
-            self.chat.model.addItem(name)
-
-        self.chat.model.setCurrentIndex(index)
         self.chat.history.setPlaceholderText(
             "Ask me anything." if name else "Choose a chat model in Settings to get started."
         )
-        self.chat.persona.setCurrentIndex(self.chat.persona.findData(self.app.persona))
         self.chat.set_assistant_name(PERSONAS[self.app.persona].name)
+        self._update_warning()
 
     def _select(self, *, model: str = "", persona: str = "") -> None:
-        self.settings = self.app.change_selection(model=model, persona=persona)
+        self.selection_job = self.app.change_selection(model=model, persona=persona)
         self._drain()
         self._new_request()
         self._poll()
@@ -292,7 +383,16 @@ class Desktop:
         self.app.reset_chat()
         self._new_request()
         self.chat.history.clear()
+        self._update_warning()
         self._poll()
+
+    def _toggle_mic(self) -> None:
+        if self.app.wake_listener.active:
+            self._mode(0)
+        elif self.hold.active:
+            self._release()
+        else:
+            self._press()
 
     def _press(self) -> None:
         self._new_request()
@@ -304,11 +404,19 @@ class Desktop:
         self._poll()
 
     def _stop(self) -> None:
+        self.shortcut_held = False
+        self.hold_timeout.stop()
+        if self.app.wake_listener.recording_level is not None:
+            # Drop partial hands-free speech before it can submit another turn.
+            self.app.mute()
+            self.muted = True
         self.app.interrupt()
         # Discard pending preview data, including events queued before Stop.
         self._drain()
         self._new_request()
         self.hold.release(send=False)
+        if self.app.turn_pending():
+            self.phase = State.STOPPING
         self._poll()
 
     def _decide(self, approve: bool) -> None:
@@ -324,7 +432,7 @@ class Desktop:
         self._poll()
 
     def _send(self) -> None:
-        text = self.chat.entry.text().strip()
+        text = self.chat.entry.toPlainText().strip()
         if not text or self.chat.busy:
             return
 
@@ -359,7 +467,10 @@ class Desktop:
             elif kind == "tool":
                 self.phase = State.EXECUTING_TOOL
                 self.title, self.detail = text, _preview(extra)
-                self.chat.append(extra or text, label=f"Tool · {text}" if extra else "Tool")
+                detail = f"  ·  {extra}" if extra else ""
+                self.chat.append(f"{text}{detail}", secondary=True)
+            elif kind == "secondary":
+                self.chat.append(text, secondary=True, url=extra)
             elif kind == "confirmation":
                 self.confirm_command = text
                 for panel in (self.chat.confirmation, self.overlay.confirmation):
@@ -381,7 +492,13 @@ class Desktop:
                 self.latest = (self.latest + text)[-2 * LIVE_CHARS :]
 
     def _busy(self) -> bool:
-        return self.hold.active or self.settings is not None or self.app.turn_pending()
+        return (
+            self.hold.active
+            or self.selection_job is not None
+            or self.app.turn_pending()
+            or self.app.wake_listener.recording_level is not None
+            or self.app.speech_synthesizer.playback.active
+        )
 
     def _activity(self) -> tuple[State, float]:
         """Resolve the visible state in priority order for both windows."""
@@ -396,11 +513,14 @@ class Desktop:
         if level is not None:
             return State.RECORDING, level
 
-        if self.settings:
+        if self.selection_job:
             return State.SWITCHING, 0.0
 
         if now < self.error_until:
             return State.ERROR, 0.0
+
+        if self.phase == State.STOPPING and self.app.turn_pending():
+            return State.STOPPING, 0.0
 
         if playback.active:
             return State.SPEAKING, playback.level
@@ -418,6 +538,21 @@ class Desktop:
             return State.LISTENING, 0.0
 
         return (State.MUTED if self.muted else State.IDLE), 0.0
+
+    def _chat_label(self, state: State) -> str:
+        if state == State.RECORDING:
+            if self.shortcut_held:
+                return "Recording · release keys to send"
+            return "Recording · click mic to send" if self.hold.active else "Recording"
+        if state != State.LISTENING:
+            return ""
+
+        listener = self.app.wake_listener
+        if not listener.live:
+            return f"Say “{listener.profile.wake_phrase}”"
+        if listener.quiet_input:
+            return f"Live · check mic {listener.mic_label} input"
+        return "Live · speak now" if listener.ready else "Live · getting ready…"
 
     def _context(self, state: State) -> tuple[str, str]:
         match state:
@@ -446,19 +581,23 @@ class Desktop:
 
         self._drain()
 
-        settings = self.settings
-        if settings and settings.done():
-            if not settings.cancelled() and (error := settings.exception()):
+        selection = self.selection_job
+        if selection and selection.done():
+            if not selection.cancelled() and (error := selection.exception()):
                 self._error(error)
 
-            self.settings = None
+            self.selection_job = None
             self._selection()
 
         if job is None:
             return
 
         self.completed = job
+        self._update_warning()
         if job.cancelled():
+            return
+
+        if self.phase == State.STOPPING:
             return
 
         if error := job.exception():
@@ -475,14 +614,23 @@ class Desktop:
             self.confirm_command = None
         state, level = self._activity()
         self.chat.confirmation.setVisible(state == State.AWAITING_CONFIRMATION)
-        switching = self.settings is not None
-        self.chat.set_activity(busy=self._busy(), switching=switching, recording=self.hold.active)
-        self.overlay.mic_button.setEnabled(not switching)
-        self.chat.speech.setChecked(self.app.tts_enabled)
-        self.chat.mode.setCurrentIndex(self._mode_index())
+        switching = self.selection_job is not None
+        busy = self._busy()
+        self.chat.set_activity(
+            busy=busy,
+            switching=switching,
+            recording=self.hold.active,
+            hands_free=self.app.wake_listener.active,
+        )
+        self.chat.info.setEnabled(not switching and bool(self.app.conversation.llm.model))
+        self.settings.sync_activity(
+            busy=busy, switching=switching, recording=self.hold.active, mode=self._mode_index()
+        )
+        self.overlay.mic_button.setEnabled(not switching and not self.shortcut_held)
+        self.chat.mic.setEnabled(not switching and not self.shortcut_held)
 
-        if state != self.last_state:
-            self.chat.display(state)
+        if state != self.last_state or state == State.LISTENING:
+            self.chat.display(state, self._chat_label(state))
             self.last_state = state
 
         if self.compact:

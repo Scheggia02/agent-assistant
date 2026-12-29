@@ -61,20 +61,20 @@ class DesktopTests(unittest.TestCase):
             client.list.return_value.models = [Mock(model="local:latest"), Mock(model="embed")]
             self.app.conversation = Conversation(OllamaClient(""), "system")
             self.app.refresh_models()
-            self.view.chat.model.clear()
-            self.view.chat.model.addItems(self.app.models)
+            self.view.settings.model.clear()
+            self.view.settings.model.addItems(self.app.models)
 
             for name in ("local", "embed"):
                 if name == "embed":
                     client.show.return_value.capabilities = ["embedding"]
 
                 self.view._select(model=name)
-                if self.view.settings:
-                    self.view.settings.exception(timeout=2)
+                if self.view.selection_job:
+                    self.view.selection_job.exception(timeout=2)
 
                 self.view._poll()
-                self.assertEqual(self.view.chat.model.currentText(), "local:latest")
-                self.assertEqual(self.view.chat.model.count(), 2)
+                self.assertEqual(self.view.settings.model.currentText(), "local:latest")
+                self.assertEqual(self.view.settings.model.count(), 2)
                 self.assertEqual(self.app.preferences.model, "local:latest")
 
             self.assertEqual(self.view.last_state, State.ERROR)
@@ -84,7 +84,7 @@ class DesktopTests(unittest.TestCase):
     def test_gui_sends_and_clears(self):
         chat = self.view.chat
         self.app.conversation.llm.chat.return_value = {"content": "Hello there.", "tool_calls": []}
-        chat.entry.setText("Hello")
+        chat.entry.setPlainText("Hello")
         chat.action.click()
         if self.app.current_turn:
             self.app.current_turn.result(2)
@@ -366,3 +366,322 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(self.view.overlay.context_detail, "Hello.")
             self.app.speech_synthesizer.render.assert_called_once_with("Hello.")
             self.assertEqual(self.app.conversation.history[-1]["content"], "Hello.")
+            self.app.stop()  # Unload while the Ollama client is still mocked.
+
+    def test_thinking_and_context_follow_selected_model(self):
+        from agent_assistant.llm.ollama_client import OllamaClient
+
+        chat = self.view.chat
+        with patch("agent_assistant.llm.ollama_client.Client") as factory:
+            info = factory.return_value.show.return_value
+            info.capabilities = ["completion", "thinking"]
+            info.modelinfo = {"general.architecture": "test", "test.context_length": 32768}
+            llm = OllamaClient("test")
+            conversation = self.app.conversation = Conversation(llm, "prompt")
+            self.view._selection()
+            self.view._poll()
+            self.view.settings.thinking.click()
+            self.assertTrue(llm.thinking_enabled)
+            self.assertTrue(self.app.preferences.thinking)
+            initial, limit = conversation.context_usage()
+            conversation.history = [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hi"},
+            ]
+            used, _ = conversation.context_usage()
+            self.assertGreater(used, initial)
+            with patch("agent_assistant.interfaces.desktop.QToolTip.showText") as show:
+                chat.info.click()
+                text = show.call_args.args[1]
+                self.assertIn(f"{used:,} / {limit:,}", text)
+                self.assertIn("32,768", text)
+            chat.clear.click()
+            self.assertEqual(conversation.context_usage(), (initial, limit))
+
+            info.capabilities = ["completion"]
+            llm.set_model("other")
+            self.view._selection()
+            self.view._poll()
+            self.assertFalse(self.view.settings.thinking.isChecked())
+            self.assertFalse(self.view.settings.thinking.isEnabled())
+            self.assertTrue(self.app.preferences.thinking)
+
+    def test_chat_mic_toggles_and_stop_discards(self):
+        chat = self.view.chat
+        with (
+            patch("agent_assistant.audio.recorder.sd.InputStream") as stream,
+            patch.object(self.app, "submit_voice") as submit,
+        ):
+            chat.mic.click()
+            self.assertTrue(chat.mic.isChecked())
+            self.assertTrue(self.view.hold.active)
+            self.assertEqual(chat.action.text(), "Stop")
+            stream.call_args.kwargs["callback"](np.ones((128, 1)), 128, None, None)
+            chat.action.click()
+            self.assertFalse(chat.mic.isChecked())
+            self.assertFalse(self.view.hold.active)
+            submit.assert_not_called()
+
+            chat.mic.click()
+            stream.call_args.kwargs["callback"](np.ones((256, 1)), 256, None, None)
+            chat.mic.click()
+            submit.assert_called_once()
+            self.assertEqual(submit.call_args.args[0].size, 256)
+            self.assertFalse(self.view.hold.active)
+
+    def test_stop_during_search_discards_late_results(self):
+        from threading import Event
+
+        started, finish = Event(), Event()
+
+        def search(name, args):
+            started.set()
+            finish.wait(2)
+            return '{"raw_count": 0, "results": []}'
+
+        llm = self.app.conversation.llm
+        function = SimpleNamespace(name="search_web", arguments={"query": "news"})
+        llm.chat.return_value = {
+            "assistant_message": {},
+            "tool_calls": [SimpleNamespace(function=function)],
+        }
+        with patch("agent_assistant.llm.conversation.execute_tool", side_effect=search):
+            chat = self.view.chat
+            chat.entry.setPlainText("news")
+            chat.action.click()
+            try:
+                self.assertTrue(started.wait(2))
+                self.view._poll()
+                chat.action.click()
+                self.assertEqual(self.view.last_state, State.STOPPING)
+                self.assertTrue(self.app._audio_stop.is_set())
+            finally:
+                finish.set()
+            self.app.current_turn.result(2)
+            self.view._poll()
+            self.assertFalse(chat.busy)
+            self.assertNotIn("Search results", chat.history.toPlainText())
+            self.assertFalse(self.app.conversation.history)
+            llm.chat.assert_called_once()
+
+    def test_secondary_activity_is_dim_and_excluded_from_reply_preview(self):
+        from agent_assistant.interfaces.theme import DIM, TEXT_PRIMARY
+
+        self.output.tool_activity("Searching the web", "news")
+        self.output.begin_reply("Jarvis", False)
+        self.output.write("The answer")
+        self.output.write_secondary_activity("\n\nWeb sources:\nExample")
+        self.view._poll()
+        document = self.view.chat.history.document()
+        for text, color in (("Searching", DIM), ("Example", DIM), ("answer", TEXT_PRIMARY)):
+            cursor = document.find(text)
+            self.assertFalse(cursor.isNull())
+            self.assertEqual(cursor.charFormat().foreground().color().name(), color)
+        self.assertEqual(self.view.opening, "The answer")
+        self.assertEqual(self.view.latest, "The answer")
+
+    def test_live_recording_can_be_stopped_in_chat(self):
+        from threading import Event
+
+        listener = self.app.wake_listener
+        listener.vad = Mock()
+        listener.vad.predict.return_value = 1.0
+        recording = Event()
+
+        def frames(stream):
+            for _ in range(2):
+                yield np.ones(3840), np.ones(1280)
+            recording.set()
+            listener.stop.wait(2)
+
+        with patch.object(listener, "_stream"), patch.object(listener, "_frames", frames):
+            self.view.settings.mode.activated.emit(2)
+            self.assertTrue(recording.wait(2))
+            self.view._poll()
+            self.assertTrue(self.view.chat.mic.isChecked())
+            self.assertEqual(self.view.settings.mode.currentText(), "Live")
+            self.assertEqual(self.view.last_state, State.RECORDING)
+            self.view.chat.action.click()
+            self.assertFalse(listener.active)
+            self.assertEqual(self.view.settings.mode.currentText(), "Manual")
+            listener.send.assert_not_called()
+
+    def test_close_chat_exits_instead_of_showing_overlay(self):
+        from PySide6.QtCore import QTimer
+
+        with patch("agent_assistant.interfaces.settings.input_devices", return_value={}):
+            self.view.chat.settings_button.click()
+        self.assertTrue(self.view.settings.isVisible())
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(self.view.qt.quit)
+        timer.start(1000)
+        QTimer.singleShot(0, self.view.chat.close)
+        self.view.qt.exec()
+        self.assertTrue(timer.isActive(), "Closing chat did not exit the Qt event loop")
+        timer.stop()
+        self.assertFalse(self.view.settings.isVisible())
+        self.assertFalse(self.view.overlay.isVisible())
+
+    def test_multiline_draft_grows_and_sends_only_on_enter(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        entry = self.view.chat.entry
+        self.view.qt.processEvents()
+        height = entry.height()
+        entry.setPlainText("second")
+        QTest.keyClick(entry, Qt.Key.Key_Home)
+        QTest.keyClick(entry, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(entry, Qt.Key.Key_Up)
+        QTest.keyClicks(entry, "first")
+        self.view.qt.processEvents()
+        self.assertGreater(entry.height(), height)
+        self.assertIsNone(self.app.current_turn)
+        with patch.object(self.app, "submit_text") as submit:
+            QTest.keyClick(entry, Qt.Key.Key_Return)
+            submit.assert_called_once_with("first\nsecond")
+        self.assertEqual(entry.toPlainText(), "")
+        self.assertEqual(entry.height(), height)
+
+    def test_context_warning_uses_draft_and_resets_with_history(self):
+        chat = self.view.chat
+        conversation = self.app.conversation
+        conversation.history = [
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": "A" * 6400},
+        ]
+        self.view._update_warning()
+        self.assertTrue(chat.warning.isHidden())
+        chat.entry.setPlainText("B" * 2000)
+        self.view._update_warning()
+        self.assertIn("older turns", chat.warning.text())
+        self.assertFalse(chat.warning.isHidden())
+        self.assertEqual(len(conversation.history), 2)
+        chat.clear.click()
+        self.assertTrue(chat.warning.isHidden())
+        chat.entry.setPlainText("C" * 9000)
+        self.view._update_warning()
+        self.assertIn("full reply", chat.warning.text())
+
+    def test_mic_picker_saves_device_and_recovers_from_invalid_input(self):
+        devices = {3: "Default", 4: "Headset"}
+        chat = self.view.chat
+        with (
+            patch("agent_assistant.interfaces.settings.input_devices", return_value=devices),
+            patch("agent_assistant.application.input_devices", return_value=devices),
+            patch("agent_assistant.application.sd.check_input_settings") as check,
+        ):
+            chat.settings_button.click()
+            self.assertEqual(self.view.settings.device.currentData(), 3)
+            self.view.settings.device.setCurrentIndex(1)
+            self.view.settings.device.activated.emit(1)
+            self.assertEqual(self.app.preferences.microphone_name, "Headset")
+            self.assertEqual(self.app.audio_recorder.device, 4)
+            check.side_effect = ValueError("Unsupported input")
+            self.view.settings.device.setCurrentIndex(0)
+            self.view.settings.device.activated.emit(0)
+            self.assertEqual(self.view.settings.device.currentData(), 4)
+            self.assertEqual(self.app.preferences.microphone, 4)
+            self.assertFalse(self.app.wake_listener.active)
+
+    def test_web_source_click_opens_only_valid_web_links(self):
+        from PySide6.QtCore import Qt, QUrl
+        from PySide6.QtTest import QTest
+
+        url = "https://example.org/news?id=98"
+        self.output.write_secondary_activity("- News — " + url, url=url)
+        self.output.write(" Plain text")
+        self.view._poll()
+        self.view.qt.processEvents()
+        history = self.view.chat.history
+        cursor = history.document().find("New")
+        self.assertEqual(cursor.charFormat().anchorHref(), url)
+        self.assertFalse(history.document().find("Plain").charFormat().isAnchor())
+        with patch("agent_assistant.interfaces.chat.QDesktopServices.openUrl") as open_url:
+            QTest.mouseClick(
+                history.viewport(),
+                Qt.MouseButton.LeftButton,
+                pos=history.cursorRect(cursor).center(),
+            )
+            history.anchorClicked.emit(QUrl("file:///private.txt"))
+            history.anchorClicked.emit(QUrl("javascript:alert(1)"))
+            open_url.assert_called_once_with(QUrl(url))
+
+    def test_global_shortcut_does_not_send_manual_or_cancelled_recordings(self):
+        view = self.view
+        with (
+            patch("agent_assistant.audio.recorder.sd.InputStream") as stream,
+            patch.object(self.app, "submit_voice") as submit,
+        ):
+            view.chat.mic.click()
+            view._shortcut_event("press")
+            view._shortcut_event("release")
+            self.assertTrue(view.hold.active)
+            view._stop()
+            view._show(True)
+            view._shortcut_event("press")
+            stream.call_args.kwargs["callback"](np.ones((128, 1)), 128, None, None)
+            view._cancel_shortcut()
+            view._shortcut_event("release")
+            submit.assert_not_called()
+            self.assertFalse(view.hold.active)
+
+            view._shortcut_event("press")
+            view._shortcut_event("press")
+            stream.call_args.kwargs["callback"](np.ones((256, 1)), 256, None, None)
+            view._shortcut_event("release")
+            view._shortcut_event("release")
+            submit.assert_called_once()
+            self.assertEqual(submit.call_args.args[0].size, 256)
+            self.assertFalse(view.hold.active)
+            self.assertTrue(view.overlay.mic_button.isEnabled())
+
+    @patch("agent_assistant.interfaces.settings.input_devices", return_value={3: "Headset"})
+    def test_settings_is_reusable_and_independent_of_chat(self, devices):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        chat, settings = self.view.chat, self.view.settings
+        chat.entry.setPlainText("Keep my draft")
+        self.view.qt.processEvents()
+        size = chat.history.size()
+        chat.settings_button.click()
+        chat.settings_button.click()
+        self.view.qt.processEvents()
+        self.assertTrue(settings.isWindow())
+        self.assertTrue(settings.isVisible())
+        self.assertFalse(settings.isModal())
+        self.assertEqual(chat.history.size(), size)
+        devices.assert_called_once()
+        QTest.keyClick(settings, Qt.Key.Key_Escape)
+        self.assertFalse(settings.isVisible())
+        self.assertTrue(chat.isVisible())
+        self.assertEqual(chat.entry.toPlainText(), "Keep my draft")
+        chat.settings_button.click()
+        self.assertEqual(devices.call_count, 2)
+        chat.overlay.click()
+        self.assertFalse(settings.isVisible())
+        self.assertTrue(self.view.overlay.isVisible())
+
+    def test_volume_previews_while_dragging_and_saves_on_release(self):
+        settings = self.view.settings
+        self.assertEqual(settings.volume.value(), 100)
+        playback = self.app.speech_synthesizer.playback
+        self.app.current_turn = Future()
+        self.view._poll()
+        self.assertTrue(settings.volume.isEnabled())
+        with patch.object(self.app, "remember", wraps=self.app.remember) as remember:
+            settings.volume.setSliderDown(True)
+            settings.volume.setValue(75)
+            settings.volume.setValue(38)
+            self.assertEqual(settings.percent.text(), "38%")
+            self.assertEqual(playback.volume, 38)
+            remember.assert_not_called()
+            settings.volume.setSliderDown(False)
+            remember.assert_called_once_with(volume=38)
+        self.assertEqual(self.app.preferences.volume, 38)
+        settings.volume.setValue(0)
+        self.assertEqual(self.app.preferences.volume, 0)
+        self.assertEqual(playback.gain, 0)
+        self.app.current_turn.set_result(None)

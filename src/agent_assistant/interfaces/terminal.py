@@ -156,7 +156,7 @@ class Terminal:
             flush=True,
         )
 
-    def write_secondary_activity(self, text: str) -> None:
+    def write_secondary_activity(self, text: str, *, url: str = "") -> None:
         print(self.style_text(text, _GRAY), end="", flush=True)
 
     def write(self, text: str) -> None:

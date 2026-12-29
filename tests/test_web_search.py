@@ -168,7 +168,12 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(chat.ask("latest news"), "Answer")
         self.assertEqual(self.provider.call_count, SEARCH_MAX_ROUNDS - 1)
         self.assertIsNone(llm.chat.call_args.kwargs["tools"])
-        self.assertEqual(output.write_secondary_activity.call_args.args[0].count(self.url), 1)
+        sources = [
+            call.kwargs["url"]
+            for call in output.write_secondary_activity.call_args_list
+            if "url" in call.kwargs
+        ]
+        self.assertEqual(sources, [self.url])
 
     def test_empty_search_limit(self):
         self.provider.return_value = []

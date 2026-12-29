@@ -35,6 +35,7 @@ STATE_COLORS = {
     State.REPLYING: "#9bbaff",
     State.SPEAKING: MINT,
     State.SWITCHING: DIM,
+    State.STOPPING: DIM,
     State.MUTED: DIM,
     State.ERROR: ERROR,
     State.NEEDS_INPUT: AMBER,
@@ -118,9 +119,32 @@ QLabel#name {{
 QLabel#status {{
     font-size: 13px;
 }}
-QLabel#field {{
-    color: {TEXT_SECONDARY};
-    font-size: 12px;
+QLabel#section {{
+    color: {MINT};
+    font-size: 15px;
+    font-weight: 600;
+}}
+QSlider:horizontal {{
+    background: transparent;
+    min-height: 22px;
+}}
+QSlider::groove:horizontal {{
+    background: {BORDER};
+    height: 5px;
+    border-radius: 2px;
+}}
+QSlider::sub-page:horizontal {{
+    background: {MINT};
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    background: {TEXT_PRIMARY};
+    width: 15px;
+    margin: -5px 0;
+    border-radius: 7px;
+}}
+QSlider::handle:horizontal:focus, QSlider::handle:horizontal:hover {{
+    background: {MINT_HOVER};
 }}
 
 QPushButton, QComboBox {{
@@ -138,6 +162,15 @@ QPushButton:pressed, QPushButton:checked {{
 QPushButton:disabled, QComboBox:disabled {{
     color: {TEXT_DISABLED};
     background: {BACKGROUND};
+}}
+QPushButton#mic {{
+    padding: 3px;
+}}
+QPushButton#mic:checked {{
+    border-color: {ERROR};
+}}
+QCheckBox:disabled {{
+    color: {TEXT_DISABLED};
 }}
 QPushButton[role="primary"] {{
     background: {MINT};
@@ -191,11 +224,11 @@ QFrame#settings {{
 QFrame#composer {{
     border-radius: 14px;
 }}
-QLineEdit {{
+QTextEdit#entry {{
     background: transparent;
     border: none;
     font-size: 15px;
-    padding: 6px;
+    padding: 2px;
 }}
 QTextEdit {{
     background: transparent;
@@ -206,7 +239,6 @@ QTextEdit {{
 QCheckBox {{
     color: {TEXT_SECONDARY};
     spacing: 8px;
-    padding-bottom: 8px;
 }}
 QCheckBox::indicator {{
     width: 14px;

@@ -37,8 +37,41 @@ load. Both stay available for subsequent turns.
 | `uv run python -m agent_assistant --overlay` | Floating status pill. Hold the mic to speak and release to send. |
 | `uv run python -m agent_assistant --gui` | Desktop chat with model and persona selectors, voice input, optional speech, Stop and New chat |
 
-The Qt windows share one running session. Choose **Open overlay** in chat or
-**Open chat** in the pill menu. Neither starts the microphone automatically.
+The Qt windows share one running session. Choose **Overlay** in chat or
+**Open chat** in the pill menu. Closing chat quits the session. Neither view
+starts the microphone automatically.
+
+- Press Enter to send or Shift+Enter for another line. The input grows up to
+  five lines. A warning above it indicates when the next message would drop
+  older turns from the model's context. Those turns remain visible in chat.
+- **Settings** opens a separate window. Chat stays usable while you adjust
+  the assistant, voice input and voice output. Press Esc in Settings to close it.
+- Under **Voice input**, select a microphone by name and device number.
+  Reopen Settings to refresh the list.
+- Under **Voice output**, adjust **Volume** from 0% to 100% as a reply plays.
+  This changes the assistant's speech only. The default is 100%. The microphone
+  and volume choices are saved across restarts.
+- In chat, click the mic once to record and again to send. **Stop** or Esc
+  discards the recording or interrupts a reply. A running search or model
+  request may show **Stopping…** until it returns.
+- In **Settings**, **Thinking** saves your preference across restarts. It is
+  disabled for models without thinking support. **Info** shows the active
+  model, its capabilities, configured context window, reply reserve and model
+  maximum when available. Session usage estimates the system prompt and saved
+  turns, excluding temporary tool results and the in-progress turn.
+- **Live** listens without a wake phrase and sends after a pause. Wait for
+  **Live · speak now** between replies. **Wake word** waits for the persona’s
+  phrase. Click the active mic or select **Manual** to mute hands-free input.
+  Run `bash scripts/setup_wake.sh` once before using these modes.
+
+On Linux, enable **Global push-to-talk** in Settings or the overlay menu
+for the current session. Approve the shortcut in the desktop dialog. The app
+suggests Ctrl+Alt+Space and displays the assigned keys. Hold to record and
+release to send, even in another application. If a release is lost, the app
+discards the recording after 60 seconds. This option requires the XDG
+GlobalShortcuts portal and Gio in the system Python (`/usr/bin/python3`).
+The regular mic controls work independently.
+
 Drag the middle of the pill to move it. Click there during a reply to stop it.
 Right-click or use the dots for wake, live, mute, persona and quit controls.
 The expanded pill shows a short preview of your question while thinking.
@@ -133,7 +166,8 @@ Timeouts and rate limits are reported separately when DDGS identifies them.
 The model can refine its query up to ten rounds total. Repeated queries
 count toward the limit without contacting Yahoo again. The terminal and chat
 show source links separately. Open chat from the overlay to review them.
-Search never opens the linked pages. Ask for workspace changes separately.
+Click an underlined source in chat to open it in your default browser.
+Search itself only reads snippets. Ask for workspace changes separately.
 
 To tune search, edit `SEARCH_BACKEND`, `SEARCH_MAX_RESULTS`, `SEARCH_MAX_ROUNDS`
 or `SEARCH_TIMEOUT` (seconds per request) in [config.py](src/agent_assistant/config.py).

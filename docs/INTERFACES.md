@@ -7,15 +7,17 @@ Each process owns its own in-memory conversation. Closing it clears that history
 | --- | --- |
 | CLI (default) | `/v`, `/voice` and `/talk` record in the terminal. Enter sends the recording. Ctrl+C cancels it. |
 | Voice overlay (`--overlay`) | Hold the mic and release to send. Click the centre during a reply to interrupt. Drag the centre to move. |
-| Desktop chat (`--gui`) | Type and press Enter or hold the talk button. Stop or Escape interrupts. New chat clears history and keeps the selected model and persona. |
+| Desktop chat (`--gui`) | Press Enter to send, Shift+Enter for a new line or click the mic to start and click again to send. Stop or Escape cancels. Closing chat quits. New chat clears history and keeps the selected model and persona. |
 
 ## Using the overlay while working
 
 The pill requests always-on-top placement without taking keyboard focus.
-It uses no global shortcuts. The microphone stays off until you press it
-or select a listening mode. A right-click or the dots open the menu.
-Choose **Wake word** to listen for the active persona's phrase, or **Live
-conversation** for automatic turn taking. **Mute microphone** stops hands-free
+A right-click or the dots open the menu. On Linux, **Global push-to-talk**
+requests a desktop shortcut for the running session. Hold the assigned keys
+to record and release to send. The shortcut is shared with chat and stays
+off until you enable it. The on-screen mic also works independently.
+Choose **Wake word** to listen for the active persona's phrase, or **Live**
+for automatic turn taking. **Manual** stops hands-free
 input. The hold button temporarily pauses and restores the current listener.
 
 In the expanded pill, the left side shows the current state and audio
@@ -33,7 +35,7 @@ After the turn, the preview lasts three seconds with speech enabled or
 eight seconds with speech off. Stop or start another request to clear it.
 The pill expands automatically during a turn and shrinks after the preview.
 
-**Open chat** and **Open overlay** switch views in the same process, including
+**Open chat** and **Overlay** switch views in the same process, including
 during a reply. The chat continues receiving streamed text while hidden.
 Opening the overlay enables speech for the session. Use **Speak replies**
 in chat to change your saved preference.

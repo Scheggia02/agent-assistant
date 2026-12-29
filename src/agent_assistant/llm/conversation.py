@@ -133,8 +133,9 @@ class Conversation:
             tool_calls = response_dict["tool_calls"]
             if not tool_calls:
                 if sources:
-                    links = [f"- {title[:30]}... — {url[:60]}..." for url, title in sources.items()]
-                    self.output.write_secondary_activity("\n\nWeb sources:\n" + "\n".join(links))
+                    self.output.write_secondary_activity("\n\nWeb sources:")
+                    for url, title in sources.items():
+                        self.output.write_secondary_activity(f"\n- {title} — {url}", url=url)
                 return response_dict["content"]
 
             # Reject mixed actions even if the model ignores the advertised tools.
@@ -150,7 +151,7 @@ class Conversation:
 
                 args = dict(tool_calls[0].function.arguments or {})
                 try:
-                    result = self._search_round(question, args, queries, sources)
+                    result = self._search_round(question, args, queries, sources, stop)
                 except (ValueError, TypeError) as error:
                     return str(error)
                 if not sources and len(queries) >= SEARCH_MAX_ROUNDS:
@@ -175,7 +176,12 @@ class Conversation:
         raise RuntimeError(f"Exceeded maximum tool rounds ({MAX_TOOL_ROUNDS}).")
 
     def _search_round(
-        self, question: str, args: dict[str, Any], queries: list[str], sources: dict[str, str]
+        self,
+        question: str,
+        args: dict[str, Any],
+        queries: list[str],
+        sources: dict[str, str],
+        stop: Event | None,
     ) -> str:
         """Keep URLs for display and send only fresh snippets back to the model."""
         query = search_query(question, args.get("query", ""))
@@ -188,6 +194,7 @@ class Conversation:
 
         self.output.tool_activity("Searching the web", query)
         response = json.loads(execute_tool("search_web", {"query": query}))
+        check_cancelled(stop)
         results = response["results"]
         raw = response["raw_count"]
         self.output.tool_activity("Search results", f"{raw} raw, {len(results)} accepted")
@@ -252,11 +259,30 @@ class Conversation:
         except (OSError, ValueError, TypeError) as error:
             return f"Tool execution failed: {type(error).__name__}: {error}"
 
+    def _dated_prompt(self) -> str:
+        today = datetime.now(APP_TIMEZONE).date()
+        return f"{self.system_prompt}\n\nCurrent date ({APP_TIMEZONE}): {today}"
+
+    def context_usage(self) -> tuple[int, int]:
+        """Estimate retained tokens including the persona, excluding transient tool calls."""
+        limit = model_options(self.llm.model, self.llm.thinking_enabled)["num_ctx"]
+        used = estimated_tokens(self._dated_prompt())
+        used += sum(estimated_tokens(message["content"]) for message in self.history)
+        return used, int(limit)
+
+    def context_warning(self, draft: str) -> str:
+        """Use the same budget as the next request, including the reserved reply."""
+        used, limit = self.context_usage()
+        cost = estimated_tokens(draft) + REPLY_RESERVE_TOKENS
+        if used + cost <= limit:
+            return ""
+        if estimated_tokens(self._dated_prompt()) + cost > limit:
+            return "This message may leave too little context for a full reply."
+        return "The next message will leave older turns out of the model’s context."
+
     def _build_messages(self, text: str) -> list[dict[str, Any]]:
         """Always keep the system prompt and question, then fit the newest complete pairs."""
-        # Refresh the local date each turn without modifying the saved persona.
-        today = datetime.now(APP_TIMEZONE).date()
-        prompt = f"{self.system_prompt}\n\nCurrent date ({APP_TIMEZONE}): {today}"
+        prompt = self._dated_prompt()
         remaining = (
             model_options(self.llm.model, self.llm.thinking_enabled)["num_ctx"]
             - REPLY_RESERVE_TOKENS
