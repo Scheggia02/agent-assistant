@@ -17,7 +17,12 @@ class PlaybackReference:
     """Track only the current sentence. No microphone audio is retained."""
 
     def __init__(self) -> None:
+        self.volume = 100  # Speech output percent, sampled once per device callback.
         self._current = None
+
+    @property
+    def gain(self) -> float:
+        return self.volume / 100
 
     def begin(self, samples: np.ndarray, rate: int) -> None:
         self.begin_prepared(resample_speech(samples, rate), rate)
@@ -41,11 +46,11 @@ class PlaybackReference:
             return 0.0
         reference, rate = current
         end = self.position * SPEECH_HZ // rate
-        return audio_level(reference[max(0, end - SPEECH_HZ // 25) : end])
+        return audio_level(reference[max(0, end - SPEECH_HZ // 25) : end] * self.gain)
 
     def suppress(self, pcm: np.ndarray) -> np.ndarray:
         current = self._current
-        if current is None:
+        if current is None or self.volume == 0:
             return pcm
         reference, rate = current
         # The output callback leads the mic by the device buffers and room delay.

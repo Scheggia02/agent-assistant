@@ -84,3 +84,20 @@ class ReplyPlaybackTests(unittest.TestCase):
         self.assertFalse(output.queue)
         self.assertFalse(output.reference.active)
         stream.assert_called_once()
+
+    @patch("agent_assistant.audio.playback.sd.OutputStream")
+    def test_volume_applies_to_queued_samples_without_changing_the_source(self, stream):
+        reference = PlaybackReference()
+        output = ReplyPlayback(reference, Event())
+        samples = np.ones(12, dtype=np.float32)
+        output.enqueue(samples, 16000)
+        fill = stream.call_args.kwargs["callback"]
+        block = np.zeros((4, 1), dtype=np.float32)
+        for percent in (100, 25, 0):
+            reference.volume = percent
+            fill(block, 4, None, None)
+            np.testing.assert_allclose(block, percent / 100)
+        self.assertEqual(reference.level, 0)
+        np.testing.assert_array_equal(samples, np.ones(12))
+        output.stop.set()
+        output.close()

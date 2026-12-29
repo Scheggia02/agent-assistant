@@ -16,6 +16,7 @@ class Preferences:
     thinking: bool | None = None
     persona: str | None = None
     tts_enabled: bool | None = None
+    volume: int | None = None
     microphone: int | None = None
     microphone_name: str | None = None
 
@@ -43,6 +44,10 @@ class Preferences:
         for key in ("thinking", "tts_enabled"):
             if isinstance(data.get(key), bool):
                 setattr(prefs, key, data[key])
+
+        volume = data.get("volume")
+        if type(volume) is int and 0 <= volume <= 100:
+            prefs.volume = volume
 
         # Older versions kept a separate wake microphone.
         for key in ("microphone", "wake_microphone"):

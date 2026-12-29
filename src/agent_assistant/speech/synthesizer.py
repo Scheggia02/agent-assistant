@@ -125,6 +125,8 @@ class SpeechSynthesizer:
 
         samples, rate = audio
         if stop is None:
+            if self.playback.volume != 100:
+                samples = samples * self.playback.gain
             sd.play(samples, samplerate=rate, blocking=True)
         else:
             output = ReplyPlayback(self.playback, stop)

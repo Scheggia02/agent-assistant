@@ -142,6 +142,8 @@ class WakeListener:
         self.interrupt = interrupt
         self.recorder = recorder
         self.live = False
+        self.ready = False
+        self.quiet_input = False
         self.send = send
         self.stop = Event()
         self.thread = None
@@ -310,14 +312,16 @@ class WakeListener:
     def _live(self):
         """Keep one input stream open, discarding audio during the assistant's turn."""
         if self.vad is None:
+            if not (MODELS / "silero_vad.onnx").is_file():
+                raise FileNotFoundError("Run bash scripts/setup_wake.sh to enable Live mode.")
             self.vad = SpeechDetector()
         self.vad.reset_states()
         preroll = deque(maxlen=LIVE_PREROLL_MS // FRAME_MS)
         frames = []
         voiced = quiet = tail = 0
         pending = None
+        quiet_frames = 0
         with self._stream() as stream:
-            self.cue("ready")
             print(
                 f"Live conversation on mic {self.mic_label}. Speak freely. /mute to stop.",
                 flush=True,
@@ -328,20 +332,29 @@ class WakeListener:
                     or (pending is not None and not pending.done())
                     or (self.playback is not None and self.playback.active)
                 ):
+                    if self.ready:
+                        self.ready = self.quiet_input = False
+                        self.recording_level = None
+                        frames.clear()
+                        preroll.clear()
+                        voiced = quiet = quiet_frames = 0
+                        self.vad.reset_states()
                     tail = LIVE_ECHO_TAIL_MS
                     continue
                 if tail:
                     if tail == LIVE_ECHO_TAIL_MS:
-                        # Ignore frames containing the ready tone and speaker echo.
                         self.cue("ready")
-                        self.vad.reset_states()
-                        preroll.clear()
-                        self.recording_level = None
-                        frames.clear()
-                        voiced = quiet = 0
                     tail = max(0, tail - FRAME_MS)
+                    self.ready = not tail
                     continue
 
+                if not self.ready:
+                    self.cue("ready")
+                    self.ready = True
+
+                # Flag muted or disconnected inputs without treating silence as an error.
+                quiet_frames = quiet_frames + 1 if np.max(np.abs(raw)) < QUIET_PEAK else 0
+                self.quiet_input = quiet_frames * FRAME_MS >= INPUT_REPORT_MS
                 score = self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES)
                 if not frames:
                     preroll.append(raw.copy())
@@ -353,15 +366,14 @@ class WakeListener:
                     print("Listening...", flush=True)
                 else:
                     quiet = 0 if score >= SPEECH_CONTINUE else quiet + FRAME_MS
-                    if len(frames) * FRAME_MS < MAX_RECORDING_MS:
-                        frames.append(raw.copy())
+                    frames.append(raw.copy())
                 self.recording_level = audio_level(raw)
-                if quiet < MAX_SILENCE_MS:
+                too_long = len(frames) * FRAME_MS >= MAX_RECORDING_MS
+                if quiet < MAX_SILENCE_MS and not too_long:
                     continue
                 self.recording_level = None
-                if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
-                    self.cue("error")
-                    print("Recording too long. Try a shorter request.")
+                if too_long:
+                    self.report_error("Recording too long. Try a shorter request.")
                 elif not self.stop.is_set():
                     pending = self.send(np.concatenate(frames))
                 frames.clear()
@@ -402,4 +414,5 @@ class WakeListener:
         except Exception as error:  # noqa: BLE001 - surface thread failures and keep manual input available
             self.report_error(f"Listening stopped: {error}")
         finally:
+            self.ready = self.quiet_input = False
             self.recording_level = None

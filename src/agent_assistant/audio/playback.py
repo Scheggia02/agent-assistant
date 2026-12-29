@@ -82,6 +82,8 @@ class ReplyPlayback:
             if self.position == len(samples):
                 self.queue.popleft()
                 self.position = 0
+        # Apply the current volume even to audio queued before the slider moved.
+        out *= self.reference.gain
         if self.draining and not self.queue:
             raise sd.CallbackStop
 

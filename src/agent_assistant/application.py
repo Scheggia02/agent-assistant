@@ -78,6 +78,9 @@ class Application:
         self.audio_recorder = AudioRecorder()
 
         self.speech_synthesizer = SpeechSynthesizer()
+        if prefs.volume is not None:
+            self.speech_synthesizer.playback.volume = prefs.volume
+
         self.speech_synthesizer.select_voice(PERSONAS[self.persona])
         self.wake_listener = WakeListener(
             self.audio_recorder,

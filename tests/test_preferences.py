@@ -179,3 +179,16 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.path.read_text()), {"model": "missing", "tts_enabled": True}
         )
+
+    def test_volume_round_trip_and_startup_preserve_zero(self):
+        for volume in (0, 37, 100):
+            Preferences(volume=volume).save(self.path)
+            self.assertEqual(Preferences.load(self.path).volume, volume)
+        Preferences(volume=0).save(self.path)
+        self.assertEqual(self.start().speech_synthesizer.playback.volume, 0)
+
+    def test_invalid_volume_is_ignored(self):
+        self.path.parent.mkdir()
+        for value in (True, "60", -1, 101, 2.5):
+            self.path.write_text(json.dumps({"volume": value, "thinking": True}))
+            self.assertEqual(Preferences.load(self.path), Preferences(thinking=True))

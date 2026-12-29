@@ -279,3 +279,24 @@ class WakeTests(unittest.TestCase):
         app.mute()
         app.push_to_talk(capture)
         self.assertEqual(events, ["mute", "manual", "start", "mute", "mute", "manual"])
+
+    def test_live_quiet_input_clears_on_signal_and_shutdown(self):
+        from agent_assistant.audio.wake import INPUT_REPORT_MS
+
+        def frames(stream):
+            self.assertFalse(self.wake.ready)
+            silent = (np.zeros(3840), self.frame[1])
+            yield from [silent] * (INPUT_REPORT_MS // FRAME_MS)
+            self.assertTrue(self.wake.ready)
+            self.assertTrue(self.wake.quiet_input)
+            yield self.frame
+            self.assertFalse(self.wake.quiet_input)
+
+        self.wake.vad.predict.return_value = 0
+        self.wake.live = True
+        self.wake._frames = frames
+        self.wake.report_error = Mock()
+        self.wake._listen()
+        self.wake.report_error.assert_not_called()
+        self.assertFalse(self.wake.ready)
+        self.send.assert_not_called()
