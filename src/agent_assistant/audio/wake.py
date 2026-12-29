@@ -12,21 +12,23 @@ from time import monotonic
 import numpy as np
 import sounddevice as sd
 
-from agent_assistant.audio.config import MODEL_ROOT, PCM16, PCM16_SCALE, SPEECH_HZ
+from agent_assistant.audio.config import (
+    FRAME_MS,
+    MODEL_ROOT,
+    PCM16,
+    PCM16_SCALE,
+    SPEECH_HZ,
+    VoiceDetection,
+)
 from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.audio.recorder import AudioRecorder, audio_level
 from agent_assistant.config import PERSONAS
 from agent_assistant.interfaces.output import Cue
 from agent_assistant.personas.base import Persona
 
-FRAME_MS = 80
-MAX_SILENCE_MS = 1440
-SPEECH_START = 0.45
 LIVE_PREROLL_MS = 400
 LIVE_START_FRAMES = 2
 LIVE_ECHO_TAIL_MS = 240
-SPEECH_CONTINUE = 0.25
-SPEECH_TIMEOUT_MS = 4000
 MAX_RECORDING_MS = 60000
 INPUT_REPORT_MS = 6000
 DEBUG_REPORT_MS = 2000
@@ -39,7 +41,6 @@ VAD_FRAME_SAMPLES = 640
 KEYWORD_THREADS = 1
 KEYWORD_PATHS = 8
 KEYWORD_SCORE = 3.5
-KEYWORD_THRESHOLD = 0.10
 
 CUE_HZ = 880
 CUE_MS = 100
@@ -85,7 +86,7 @@ class SpeechDetector:
 class NameDetector:
     """Listen for the active persona’s wake phrase."""
 
-    def __init__(self, profile: Persona) -> None:
+    def __init__(self, profile: Persona, threshold: float) -> None:
         from sherpa_onnx import KeywordSpotter
 
         folder = KEYWORD_MODEL
@@ -105,7 +106,7 @@ class NameDetector:
                 num_threads=KEYWORD_THREADS,
                 max_active_paths=KEYWORD_PATHS,
                 keywords_score=KEYWORD_SCORE,
-                keywords_threshold=KEYWORD_THRESHOLD,
+                keywords_threshold=threshold,
             )
 
     def reset(self) -> None:
@@ -129,10 +130,13 @@ class WakeListener:
         interrupt: Callable[[], None] | None = None,
         *,
         playback: PlaybackReference | None = None,
+        detection: VoiceDetection | None = None,
         cue: Callable[[Cue], None] = lambda _: None,
         report_error: Callable[[str], None] = print,
         turn_pending: Callable[[], bool] = lambda: False,
     ) -> None:
+        self.detection = detection or VoiceDetection()
+        self._keyword_threshold = self.detection.keyword_threshold
         self.report_error = report_error
         self.turn_pending = turn_pending
         self.recording_level: float | None = None
@@ -190,7 +194,9 @@ class WakeListener:
     def _load(self):
         if self.vad is None:
             self.vad = SpeechDetector()
-        self.detector = NameDetector(self.profile)
+        threshold = self.detection.keyword_threshold
+        self.detector = NameDetector(self.profile, threshold)
+        self._keyword_threshold = threshold
 
     @contextmanager
     def _stream(self):
@@ -248,6 +254,10 @@ class WakeListener:
                         "then wait for the tone. Type /mute to stop.",
                         flush=True,
                     )
+                # Only the listener thread replaces Sherpa, between wake attempts.
+                if self.detection.keyword_threshold != self._keyword_threshold:
+                    self._load()
+                    self.detector.reset()
                 playing = self.playback is not None and self.playback.active
                 if playing and self.playback is not None:
                     pcm = self.playback.suppress(pcm)
@@ -285,18 +295,19 @@ class WakeListener:
         self.vad.reset_states()
         frames = []
         last_voice = 0
+        detection = self.detection
         with self._stream() as stream:
             for raw, pcm in self._frames(stream):
                 self.recording_level = audio_level(raw)
                 frames.append(raw.copy())
                 # Once speech starts, quieter syllables should reset the silence timer.
-                threshold = SPEECH_CONTINUE if last_voice else SPEECH_START
+                threshold = detection.speech_continue if last_voice else detection.speech_start
                 if self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES) >= threshold:
                     last_voice = len(frames)
-                if not last_voice and len(frames) * FRAME_MS >= SPEECH_TIMEOUT_MS:
+                if not last_voice and len(frames) * FRAME_MS >= detection.wait_ms:
                     print(f"No speech detected. Say {self.profile.wake_phrase} to try again.")
                     return None
-                if last_voice and (len(frames) - last_voice) * FRAME_MS >= MAX_SILENCE_MS:
+                if last_voice and (len(frames) - last_voice) * FRAME_MS >= detection.silence_ms:
                     break
 
                 if len(frames) * FRAME_MS >= MAX_RECORDING_MS:
@@ -318,6 +329,7 @@ class WakeListener:
         self.vad.reset_states()
         preroll = deque(maxlen=LIVE_PREROLL_MS // FRAME_MS)
         frames = []
+        detection = self.detection
         voiced = quiet = tail = 0
         pending = None
         quiet_frames = 0
@@ -357,25 +369,27 @@ class WakeListener:
                 self.quiet_input = quiet_frames * FRAME_MS >= INPUT_REPORT_MS
                 score = self.vad.predict(pcm, frame_size=VAD_FRAME_SAMPLES)
                 if not frames:
+                    # Keep one set of thresholds and timers for the entire utterance.
+                    detection = self.detection
                     preroll.append(raw.copy())
-                    voiced = voiced + 1 if score >= SPEECH_START else 0
+                    voiced = voiced + 1 if score >= detection.speech_start else 0
                     if voiced < LIVE_START_FRAMES:
                         continue
                     frames.extend(preroll)
                     preroll.clear()
                     print("Listening...", flush=True)
                 else:
-                    quiet = 0 if score >= SPEECH_CONTINUE else quiet + FRAME_MS
+                    quiet = 0 if score >= detection.speech_continue else quiet + FRAME_MS
                     frames.append(raw.copy())
                 self.recording_level = audio_level(raw)
                 too_long = len(frames) * FRAME_MS >= MAX_RECORDING_MS
-                if quiet < MAX_SILENCE_MS and not too_long:
+                if quiet < detection.silence_ms and not too_long:
                     continue
-                self.recording_level = None
                 if too_long:
                     self.report_error("Recording too long. Try a shorter request.")
                 elif not self.stop.is_set():
                     pending = self.send(np.concatenate(frames))
+                self.recording_level = None
                 frames.clear()
                 voiced = quiet = 0
                 self.vad.reset_states()
@@ -402,7 +416,6 @@ class WakeListener:
                 print("Speak now.", flush=True)
                 self.recording_level = 0.0
                 audio = self._capture()
-                self.recording_level = None
                 if audio is None and not self.stop.is_set():
                     self.cue("error")
                 # Dispatch without blocking wake detection during the reply.
@@ -411,6 +424,7 @@ class WakeListener:
                         self.send(audio)
                     except RuntimeError as error:
                         print(f"Voice turn failed: {error}")
+                self.recording_level = None
         except Exception as error:  # noqa: BLE001 - surface thread failures and keep manual input available
             self.report_error(f"Listening stopped: {error}")
         finally:

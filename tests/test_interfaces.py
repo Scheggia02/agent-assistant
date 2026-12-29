@@ -480,12 +480,33 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.view.opening, "The answer")
         self.assertEqual(self.view.latest, "The answer")
 
-    def test_live_recording_can_be_stopped_in_chat(self):
+    def test_stop_press_cannot_send_a_waiting_draft_on_release(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        chat = self.view.chat
+        with patch("agent_assistant.audio.recorder.sd.InputStream"):
+            chat.entry.setPlainText("unfinished")
+            chat.mic.click()
+            QTest.mousePress(chat.action, Qt.MouseButton.LeftButton)
+            self.assertFalse(self.view.hold.active)
+            self.assertEqual(chat.action.text(), "Send")
+            QTest.mouseRelease(chat.action, Qt.MouseButton.LeftButton)
+            self.assertEqual(chat.entry.toPlainText(), "unfinished")
+            self.assertIsNone(self.app.current_turn)
+
+    def test_live_and_wake_controls_discard_speech_before_submission(self):
         from threading import Event
+
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
 
         listener = self.app.wake_listener
         listener.vad = Mock()
         listener.vad.predict.return_value = 1.0
+        listener.detector = Mock()
+        listener._wait = Mock(return_value=True)
+        listener._cue = Mock()
         recording = Event()
 
         def frames(stream):
@@ -494,17 +515,138 @@ class DesktopTests(unittest.TestCase):
             recording.set()
             listener.stop.wait(2)
 
-        with patch.object(listener, "_stream"), patch.object(listener, "_frames", frames):
-            self.view.settings.mode.activated.emit(2)
-            self.assertTrue(recording.wait(2))
+        chat, overlay = self.view.chat, self.view.overlay
+        controls = {
+            "mic": chat.mic.click,
+            "stop": chat.action.click,
+            "escape": lambda: QTest.keyClick(chat, Qt.Key.Key_Escape),
+            "overlay mic": overlay.mic_button.click,
+            "overlay center": lambda: QTest.mouseClick(overlay, Qt.MouseButton.LeftButton),
+        }
+        with (
+            patch.object(listener, "_stream"),
+            patch.object(listener, "_frames", frames),
+            patch("agent_assistant.audio.recorder.sd.InputStream") as stream,
+        ):
+            for mode in (1, 2):
+                for control, press in controls.items():
+                    with self.subTest(mode=mode, control=control):
+                        recording.clear()
+                        self.view._show(control.startswith("overlay"))
+                        self.view.qt.processEvents()
+                        self.view.settings.mode.activated.emit(mode)
+                        self.assertTrue(recording.wait(2))
+                        self.view._poll()
+                        self.assertTrue(chat.mic.isChecked())
+                        self.assertEqual(self.view.last_state, State.RECORDING)
+                        press()
+                        stream.assert_not_called()
+                        self.assertFalse(listener.active)
+                        self.assertFalse(self.view.hold.active)
+                        self.assertEqual(self.view.settings.mode.currentText(), "Manual")
+                        self.assertFalse(self.view.chat.mic.isChecked())
+                        listener.send.assert_not_called()
+
+    def test_cancel_during_automatic_transcription_discards_late_words(self):
+        from threading import Event
+
+        started, finish = Event(), Event()
+
+        def transcribe(audio, **kwargs):
+            started.set()
+            finish.wait(2)
+            return "discard me"
+
+        listener = self.app.wake_listener
+        self.app.speech_recognizer = Mock()
+        self.app.speech_recognizer.transcribe.side_effect = transcribe
+        chat = self.view.chat
+        for button, refresh in ((chat.mic, False), (chat.mic, True), (chat.action, True)):
+            with self.subTest(control=button.toolTip(), refresh=refresh):
+                started.clear()
+                finish.clear()
+                listener.thread = Mock()
+                listener.thread.is_alive.return_value = True
+                listener.stop.clear()
+                listener.recording_level = 0.1
+                self.view._poll()
+                job = self.app._wake_turn(np.ones(4800))
+                listener.recording_level = None
+                try:
+                    self.assertTrue(started.wait(2))
+                    if refresh:
+                        self.view._poll()
+                        self.assertEqual(self.view.last_state, State.TRANSCRIBING)
+                    button.click()
+                    self.assertFalse(listener.active)
+                finally:
+                    finish.set()
+                job.result(2)
+                self.view._poll()
+                self.assertEqual(self.view.chat.history.toPlainText(), "")
+                self.app.conversation.llm.chat.assert_not_called()
+                self.assertFalse(self.app.conversation.history)
+
+    def test_muting_after_transcription_keeps_the_reply_running(self):
+        from threading import Event
+
+        started, finish = Event(), Event()
+
+        def answer(*args, **kwargs):
+            started.set()
+            finish.wait(2)
+            return {"content": "My answer.", "tool_calls": []}
+
+        listener = self.app.wake_listener
+        listener.thread = Mock()
+        listener.thread.is_alive.return_value = True
+        self.app.speech_recognizer = Mock()
+        self.app.speech_recognizer.transcribe.return_value = "My question"
+        self.app.conversation.llm.chat.side_effect = answer
+        job = self.app._wake_turn(np.ones(4800))
+        try:
+            self.assertTrue(started.wait(2))
             self.view._poll()
-            self.assertTrue(self.view.chat.mic.isChecked())
-            self.assertEqual(self.view.settings.mode.currentText(), "Live")
-            self.assertEqual(self.view.last_state, State.RECORDING)
-            self.view.chat.action.click()
+            self.assertEqual(self.view.last_state, State.THINKING)
+            self.view.chat.mic.click()
             self.assertFalse(listener.active)
-            self.assertEqual(self.view.settings.mode.currentText(), "Manual")
-            listener.send.assert_not_called()
+        finally:
+            finish.set()
+        job.result(2)
+        self.view._poll()
+        self.assertIn("My answer.", self.view.chat.history.toPlainText())
+        self.assertEqual(len(self.app.conversation.history), 2)
+
+    def test_stop_handles_queued_and_visible_voice_prompts(self):
+        chat = self.view.chat
+        for visible in (False, True):
+            with self.subTest(visible=visible):
+                self.app.current_turn = job = Future()
+                with self.output.status(State.TRANSCRIBING):
+                    self.view._poll()
+                self.output.transcription("my question")
+                with self.output.status(State.THINKING):
+                    if visible:
+                        self.view._poll()
+                    chat.action.click()
+                job.set_result(None)
+                self.view._poll()
+                self.assertEqual("my question" in chat.history.toPlainText(), visible)
+                self.assertEqual("Voice request cancelled." in chat.history.toPlainText(), visible)
+                self.assertFalse(chat.busy)
+
+    def test_stop_preserves_a_queued_reply_with_its_question(self):
+        self.app.current_turn = job = Future()
+        self.view._poll()
+        self.output.transcription("Question")
+        self.output.begin_reply("Jarvis", False)
+        self.output.write("Answer")
+        self.view.chat.action.click()
+        job.set_result(None)
+        self.view._poll()
+        history = self.view.chat.history.toPlainText()
+        self.assertLess(history.index("Question"), history.index("Answer"))
+        self.assertNotIn("cancelled", history)
 
     def test_close_chat_exits_instead_of_showing_overlay(self):
         from PySide6.QtCore import QTimer
@@ -685,3 +827,33 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.app.preferences.volume, 0)
         self.assertEqual(playback.gain, 0)
         self.app.current_turn.set_result(None)
+
+    @patch("agent_assistant.interfaces.settings.input_devices", return_value={3: "Headset"})
+    def test_voice_controls_apply_and_reset_without_changing_volume(self, devices):
+        from agent_assistant.audio.config import VoiceDetection
+
+        settings = self.view.settings
+        self.view.chat.settings_button.click()
+        controls = settings.detection
+        self.assertFalse(controls.isVisible())
+        settings.advanced.click()
+        self.view.qt.processEvents()
+        self.assertTrue(controls.isVisible())
+        settings.volume.setValue(32)
+        controls.speech.setValue(75)
+        controls.wake.setValue(0)
+        controls.silence.setValue(controls.silence.minimum())
+        controls.wait.setValue(controls.wait.maximum())
+        expected = VoiceDetection(75, 0, 400, 10000)
+        self.assertEqual(self.app.preferences.detection, expected)
+        self.assertEqual(self.app.wake_listener.detection, expected)
+        with patch.object(self.app, "remember", wraps=self.app.remember) as remember:
+            controls.reset.click()
+            remember.assert_called_once_with(detection=None)
+        self.assertEqual(self.app.wake_listener.detection, VoiceDetection())
+        self.assertEqual(controls.speech.value(), 50)
+        self.assertEqual(controls.wake.value(), 50)
+        self.assertIsNone(self.app.preferences.detection)
+        self.assertEqual(self.app.preferences.volume, 32)
+        settings.advanced.click()
+        self.assertFalse(controls.isVisible())

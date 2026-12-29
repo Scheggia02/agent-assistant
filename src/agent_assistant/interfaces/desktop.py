@@ -129,6 +129,7 @@ class Desktop:
         self.completed: Future | None = None
         self.confirm_command: str | None = None
         self.muted = False
+        self._muting = False
         self.last_state: State | None = None
         self._new_request()
 
@@ -200,8 +201,9 @@ class Desktop:
             panel.approve.clicked.connect(lambda: self._decide(True))
             panel.reject.clicked.connect(lambda: self._decide(False))
 
-        chat.mic.clicked.connect(self._toggle_mic)
-        overlay.mic_button.pressed.connect(self._press)
+        chat.mic.pressed.connect(self._mic_pressed)
+        chat.mic.clicked.connect(self._mic_clicked)
+        overlay.mic_button.pressed.connect(self._overlay_press)
         overlay.mic_button.released.connect(self._release)
 
         self._selection()
@@ -236,7 +238,8 @@ class Desktop:
 
         menu.addAction("Open chat", lambda: self._show(False))
 
-        stop = menu.addAction("Stop reply", self._stop)
+        label = "Discard recording" if self.last_state == State.RECORDING else "Stop reply"
+        stop = menu.addAction(label, self._stop)
         stop.setEnabled(self._busy())
         menu.addSeparator()
 
@@ -333,6 +336,9 @@ class Desktop:
     def _mode(self, index: int) -> None:
         self.muted = index == 0
         self.error_until = self.preview_until = 0.0
+        if self.muted and self._hands_free_capture():
+            self._stop(mute=True)
+            return
         try:
             (self.app.mute, self.app.start_wake, self.app.start_live)[index]()
         except (OSError, ValueError, sd.PortAudioError) as error:
@@ -362,7 +368,9 @@ class Desktop:
         self.chat.history.setPlaceholderText(
             "Ask me anything." if name else "Choose a chat model in Settings to get started."
         )
-        self.chat.set_assistant_name(PERSONAS[self.app.persona].name)
+        self.chat.set_assistant_name(
+            f"{PERSONAS[self.app.persona].name} - {self.app.conversation.llm.model}"
+        )
         self._update_warning()
 
     def _select(self, *, model: str = "", persona: str = "") -> None:
@@ -377,6 +385,7 @@ class Desktop:
         self.title = ""
         self.detail = _preview(text)
         self.opening = self.latest = ""
+        self._voice_prompt_visible = False
         self.phase = State.THINKING
 
     def _reset(self) -> None:
@@ -386,11 +395,31 @@ class Desktop:
         self._update_warning()
         self._poll()
 
-    def _toggle_mic(self) -> None:
-        if self.app.wake_listener.active:
+    def _hands_free_capture(self) -> bool:
+        """Include the gap between automatic submission and the next GUI refresh."""
+        if self.app.wake_listener.recording_level is not None:
+            return True
+        return self.last_state in (State.LISTENING, State.RECORDING, State.TRANSCRIBING) and (
+            self.app.hands_free_turn_pending()
+        )
+
+    def _mic_pressed(self) -> None:
+        # Mute immediately. Releasing this same press must never start a manual take.
+        self._muting = self.app.wake_listener.active
+        if self._muting:
             self._mode(0)
+
+    def _mic_clicked(self) -> None:
+        if self._muting:
+            self._poll()
         elif self.hold.active:
             self._release()
+        else:
+            self._press()
+
+    def _overlay_press(self) -> None:
+        if self._hands_free_capture():
+            self._stop(mute=True)
         else:
             self._press()
 
@@ -403,16 +432,17 @@ class Desktop:
         self.hold.release(send=True)
         self._poll()
 
-    def _stop(self) -> None:
+    def _stop(self, *, mute: bool = False) -> None:
         self.shortcut_held = False
         self.hold_timeout.stop()
-        if self.app.wake_listener.recording_level is not None:
-            # Drop partial hands-free speech before it can submit another turn.
-            self.app.mute()
+        mute = mute or self._hands_free_capture()
+        if mute:
             self.muted = True
-        self.app.interrupt()
-        # Discard pending preview data, including events queued before Stop.
-        self._drain()
+        pending = self.app.turn_pending()
+        self.app.interrupt(mute=mute)
+        self._drain(discard_transcript=pending or mute)
+        if pending and self._voice_prompt_visible and not self.opening:
+            self.chat.append("Voice request cancelled.", secondary=True)
         self._new_request()
         self.hold.release(send=False)
         if self.app.turn_pending():
@@ -454,11 +484,23 @@ class Desktop:
         self.error_until = monotonic() + ERROR_SECONDS
         self.chat.append(detail, label=self.title, error=True)
 
-    def _drain(self) -> None:
+    def _drain(self, *, discard_transcript: bool = False) -> None:
         """Keep the full transcript in chat and only two short excerpts for the pill."""
+        transcript = ""
         # Qt is the sole consumer. Workers can only add events between these calls.
         while not self.output.events.empty():
             kind, text, extra = self.output.events.get_nowait()
+            # On cancellation, keep a queued prompt only if its answer also arrived.
+            if kind == "user":
+                transcript = text
+                if discard_transcript:
+                    continue
+            if transcript and kind != "state":
+                self._voice_prompt_visible = True
+                self.chat.append(transcript, label="You")
+                self.detail = _preview(transcript)
+                transcript = ""
+
             if kind == "state":
                 if text == State.TRANSCRIBING:
                     self._new_request()
@@ -478,9 +520,6 @@ class Desktop:
             elif kind == "assistant":
                 self.chat.append("", label=text)
                 self.phase = State.REPLYING
-            elif kind == "user":
-                self.chat.append(text, label="You")
-                self.detail = _preview(text)
             elif kind == "error":
                 self._error(text, title=extra)
             elif kind == "text":
@@ -543,7 +582,9 @@ class Desktop:
         if state == State.RECORDING:
             if self.shortcut_held:
                 return "Recording · release keys to send"
-            return "Recording · click mic to send" if self.hold.active else "Recording"
+            return (
+                "Recording · click mic to send" if self.hold.active else "Recording · mic to mute"
+            )
         if state != State.LISTENING:
             return ""
 
@@ -630,8 +671,11 @@ class Desktop:
         self.chat.mic.setEnabled(not switching and not self.shortcut_held)
 
         if state != self.last_state or state == State.LISTENING:
-            self.chat.display(state, self._chat_label(state))
             self.last_state = state
+            tip = "Mute and discard recording" if self._hands_free_capture() else "Hold to talk"
+            self.overlay.mic_button.setToolTip(tip)
+            self.overlay.mic_button.setAccessibleName(tip)
+            self.chat.display(state, self._chat_label(state))
 
         if self.compact:
             title, detail = self._context(state)

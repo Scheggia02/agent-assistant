@@ -57,7 +57,7 @@ IDLE_WAVEFORM = (2, 5, 8, 4, 10, 7, 4, 5, 2)
 _COMPACT = {State.IDLE, State.LISTENING, State.MUTED, State.SWITCHING}
 _ATTENTION = {State.ERROR, State.NEEDS_INPUT, State.AWAITING_CONFIRMATION}
 _WORKING = {State.TRANSCRIBING, State.THINKING, State.EXECUTING_TOOL, State.REPLYING}
-_STOPPABLE = _WORKING | {State.SPEAKING}
+_STOPPABLE = _WORKING | {State.RECORDING, State.SPEAKING}
 _AUDIO = {State.RECORDING, State.SPEAKING}
 
 
@@ -230,6 +230,8 @@ class Overlay(QWidget):
             self.update()
 
     def _hint(self) -> str:
+        if self.state == State.RECORDING:
+            return "Click to discard recording"
         if self.state in _STOPPABLE:
             return "Click to stop"
 

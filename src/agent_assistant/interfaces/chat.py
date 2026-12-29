@@ -161,6 +161,7 @@ class ChatWindow(QWidget):
         super().__init__()
         self.busy = False  # A reply, recording or model switch is running.
         self._can_stop = False
+        self._send_on_click = False
         self._activity: tuple[bool, bool, bool, bool] | None = None
 
         self.setWindowTitle("Agent Assistant")
@@ -250,7 +251,8 @@ class ChatWindow(QWidget):
 
         self.action = _button("Send", role="primary")
         self.action.setMinimumWidth(76)
-        self.action.clicked.connect(self._on_action)
+        self.action.pressed.connect(self._action_pressed)
+        self.action.clicked.connect(self._action_clicked)
 
         row.addWidget(self.entry, 1)
         row.addWidget(self.mic)
@@ -284,7 +286,7 @@ class ChatWindow(QWidget):
         self._activity = activity
         tip = "Send recording" if recording else "Start recording"
         if hands_free:
-            tip = "Mute hands-free input"
+            tip = "Mute hands-free input and discard any recording"
         self.mic.setToolTip(tip)
         self.mic.setAccessibleName(tip)
         self.clear.setEnabled(not busy)
@@ -330,15 +332,21 @@ class ChatWindow(QWidget):
         if follow:
             bar.setValue(bar.maximum())
 
-    def _on_action(self) -> None:
-        signal = self.stop_requested if self.busy else self.send_requested
-        signal.emit()
+    def _action_pressed(self) -> None:
+        # A turn can finish between press and release. Never send a draft on Stop.
+        self._send_on_click = not self.busy
+        if self.busy:
+            self.stop_requested.emit()
+
+    def _action_clicked(self) -> None:
+        if self._send_on_click and not self.busy:
+            self.send_requested.emit()
 
     def _sync_action(self) -> None:
         """Make the action button match the current activity."""
         if self.busy:
             text, role, enabled = "Stop", "stop", self._can_stop
-            tip = "Stop reply or discard recording (Esc)"
+            tip = "Discard recording or cancel request (Esc)"
         else:
             has_text = bool(self.entry.toPlainText().strip())
             text, role, enabled = "Send", "primary", has_text
