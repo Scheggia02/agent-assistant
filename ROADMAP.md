@@ -1,57 +1,30 @@
 # Agent Assistant roadmap
 
-Build a local voice and text companion for work and study. Keep speech and inference local, share one conversation across both modes, and let the user control file access, memory and interruptions.
+Keep speech and inference local. Give users control over memory, access and interruptions.
 
-## Phase 1 — Tool calling
+## Implemented
 
-- [ ] Use Ollama's native tool calling to run approved Python functions. Validate arguments and report failures.
-- [ ] Start with a local arithmetic calculator that accepts only supported math operations.
-- [ ] Add symbolic calculations with SymPy.
-- [ ] Test when the assistant calls a tool, which expression it evaluates and whether it reports the correct result.
-- [ ] Add time, timers and session status through the same tool interface.
-- [ ] Restrict file operations to approved folders and ask before overwriting or deleting anything.
+- [x] **Interfaces** — Terminal, chat and overlay. Chat and overlay share a session, multiline input, tool feedback and approvals. Chat shows context limits and usage.
+- [x] **Voice** — Manual, Wake, Live, global push-to-talk, streamed speech, wake-phrase interruption and typed follow-ups during playback.
+- [x] **Identity** — Jarvis, Iris, Metis and Aegis have distinct prompts, voices, wake phrases, colours and animations. Voice Lab previews and saves blends, effects, speed and intensity.
+- [x] **Tools** — Ollama tool calls, time and date, workspace files with destructive-action approvals, and web search with query refinement, snippets and links.
+- [x] **Preferences** — Saved model, thinking, persona, speech, mic, volume and detection settings.
 
-**Done when** the assistant can calculate from voice or text, show the expression and result, read a note, save a new summary and report whether it succeeded.
+## Next, in priority order
 
-## Phase 2 — Persistent memory
+**First milestone** — Resume yesterday’s project after restarting and suggest the next step.
 
-- [ ] Store preferences, goals, session summaries, recurring mistakes and unfinished tasks in SQLite.
-- [ ] Let the user review, correct and delete memories.
+- [ ] **Chat history** — Save searchable project conversations in SQLite. Resume, summarize older turns, edit and regenerate replies. Keep private sessions out of storage.
+- [ ] **Memory** — Share approved facts, preferences, goals, recurring mistakes and unfinished tasks across personas. Support review, correction and deletion.
+- [ ] **Conversation** — Add partial transcripts, voice interruption in Live mode and an optional wake follow-up window. Adapt pacing and detail to voice or text. Test persona behaviour and speech latency.
+- [ ] **Context and permissions** — Add per-tool, app and folder controls plus action history. Access selected text, clipboard, active window and screenshots on request.
+- [ ] **Research and actions** — Read full pages, cite evidence, handle unavailable sources and exclude private context from searches. Open apps, files and URLs, control media and volume, and verify results.
+- [ ] **Tasks and sessions** — Persist to-dos, timers, alarms, deadlines and recurring reminders. Support timed work and study sessions with pause, resume, breaks and progress tracking.
+- [ ] **Proactive help** — Schedule follow-ups without continuous inference. Make monitoring opt-in, with quiet hours, frequency limits and snooze.
 
-**Done when** the assistant can resume yesterday’s work after a restart.
+## Later, when needed
 
-## Phase 3 — Work and study sessions
-
-- [ ] Start, pause, resume and end sessions with a goal and time limit.
-- [ ] Schedule breaks and check-ins, then save progress and the next step.
-
-**Done when** a study session runs on timers without continuous model inference.
-
-## Phase 4 — Web research
-
-- [ ] Search on request, read relevant pages and summarize findings with source links.
-- [ ] Keep private notes out of search queries. Never let web content authorize local actions.
-
-**Done when** the assistant can answer a current question and show where the answer came from.
-
-## Phase 5 — Natural conversation
-
-- [ ] Stream Pocket TTS audio, try partial speech recognition and improve interruptions.
-- [ ] Support follow-up questions without repeating the wake phrase during a configurable window.
-- [ ] Adapt pacing and tone to the conversation.
-- [ ] Preserve LaTeX formulas in chat and read them aloud in natural language.
-
-**Done when** the user can ask, interrupt and follow up naturally. Measure time to first audio and gaps between sentences.
-
-## Phase 6 — Proactive assistance
-
-- [ ] Offer reminders and encouragement based on deadlines, session progress and unfinished tasks.
-- [ ] Make inactivity detection opt-in. Respect quiet hours, check-in frequency and snooze requests.
-
-**Done when** the assistant checks in at agreed times and stays quiet when asked.
-
-## Later options
-
-- Route explicit arithmetic directly to the calculator only if benchmarks show a worthwhile speedup over native tool calling.
-- Route harder questions to a larger model on the desktop, with local fallback on the laptop.
-- Delegate complex coding tasks to an existing agent harness with explicit permissions.
+- [ ] **Documents and vision** — Attach PDFs, text and images. Search notes, extract and compare information, and interpret screenshots locally.
+- [ ] **Study tools** — Verify arithmetic, show expressions, render formulas and improve spoken math. Add symbolic math if needed.
+- [ ] **Routines** — Combine approved actions into configurable workflows.
+- [ ] **Model routing** — Benchmark automatic model and thinking selection. Keep manual overrides and local fallback. Consider trusted desktop offload or permissioned coding delegation only if justified.

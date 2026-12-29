@@ -6,12 +6,19 @@ Each process owns its own in-memory conversation. Closing it clears that history
 | Mode | How to use it |
 | --- | --- |
 | CLI (default) | `/v`, `/voice` and `/talk` record in the terminal. Enter sends the recording. Ctrl+C cancels it. |
-| Voice overlay (`--overlay`) | Hold the mic and release to send. Click the centre during a reply to interrupt. Drag the centre to move. |
+| Floating overlay (`--overlay`) | Click the keyboard to type or hold the mic and release to send. Click the centre during a reply to interrupt. Drag the centre to move. |
 | Desktop chat (`--gui`) | Press Enter to send, Shift+Enter for a new line or click the mic to start and click again to send. Stop or Escape cancels. Closing chat quits. New chat clears history and keeps the selected model and persona. |
 
 ## Using the overlay while working
 
-The pill requests always-on-top placement without taking keyboard focus.
+The overlay requests always-on-top placement and takes keyboard focus only
+when you open the editor. Click the keyboard beside the mic to open it.
+Shift+Enter starts a new line. The editor grows to five lines, then scrolls.
+Press Enter or click the send arrow to submit. Esc, the down arrow
+or clicking outside closes the editor. If a voice recording starts, the
+editor also closes. Unsent text stays in the overlay for the session,
+separate from any draft in chat.
+
 A right-click or the dots open the menu. On Linux, **Global push-to-talk**
 requests a desktop shortcut for the running session. Hold the assigned keys
 to record and release to send. The shortcut is shared with chat and stays
@@ -20,27 +27,26 @@ Choose **Wake word** to listen for the active persona's phrase, or **Live**
 for automatic turn taking. **Manual** stops hands-free
 input. The hold button temporarily pauses and restores the current listener.
 
-In the expanded pill, the left side shows the current state and audio
+In the expanded overlay, the left side shows the current state and audio
 levels. The right side follows the current turn.
 
 | State | What you see |
 | --- | --- |
 | Thinking | A short preview of the typed question or final Whisper transcript. |
 | Speaking | The opening words of the answer. |
-| Done | A brief answer preview. Click it to open the full chat. |
+| Silent reply | Up to three lines of the answer beside the mic and keyboard. Click the text to open chat. |
 | Error | An explanation of what went wrong. |
 
 While a regular answer streams, the preview shows its latest words.
-After the turn, the preview lasts three seconds with speech enabled or
-eight seconds with speech off. Stop or start another request to clear it.
-The pill expands automatically during a turn and shrinks after the preview.
+The overlay shrinks when speech ends. With speech off, the answer stays
+visible for eight seconds. Start a voice or text follow-up at any time
+during the preview. The timer never closes an open editor.
 
 **Open chat** and **Overlay** switch views in the same process, including
 during a reply. The chat continues receiving streamed text while hidden.
-Opening the overlay enables speech for the session. Use **Speak replies**
-in chat to change your saved preference.
+Both views respect **Speak replies** in Settings, including during voice input.
 
-Drag the pill to move it for this session. The app does not save its size or
+Drag the overlay to move it for this session. The app does not save its size or
 position. On native Wayland the compositor controls placement and stacking.
 
 ## Using the CLI without watching the screen
@@ -87,7 +93,11 @@ completed exchange remains in history if you interrupt only its playback.
 
 The desktop controller owns preview timing and keeps only the opening and
 latest words for the overlay. Both windows use the same assistant states.
-The overlay animates size changes and samples audio levels on desktop updates.
+The chat header and overlay share a small indicator in the selected persona's
+colour. It gently pulses while waiting for a wake phrase, shows three moving
+dots while thinking and a moving light during tool calls. During recording
+and playback the bars follow the audio level. Errors pulse red once. The
+indicator stays still when ready or muted.
 The output method `tool_activity(name, detail)` can show a future tool's public
 name and a short description. It does not execute commands.
 

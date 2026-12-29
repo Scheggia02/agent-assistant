@@ -34,16 +34,23 @@ load. Both stay available for subsequent turns.
 | Command | Interface |
 | --- | --- |
 | `uv run python -m agent_assistant` | Terminal, including voice without opening a window |
-| `uv run python -m agent_assistant --overlay` | Floating status pill. Hold the mic to speak and release to send. |
+| `uv run python -m agent_assistant --overlay` | Floating overlay. Hold the mic to speak or click the keyboard to type. |
 | `uv run python -m agent_assistant --gui` | Desktop chat with model and persona selectors, voice input, optional speech, Stop and New chat |
 
 The Qt windows share one running session. Choose **Overlay** in chat or
-**Open chat** in the pill menu. Closing chat quits the session. Neither view
+**Open chat** in the overlay menu. Closing chat quits the session. Neither view
 starts the microphone automatically.
 
+- The chat header shows the model beside the assistant's name. Hover over a
+  shortened model name to see it in full.
+- A red dot on the mic means a request is being recorded. It disappears
+  when the assistant returns to standby or starts processing the recording.
 - Press Enter to send or Shift+Enter for another line. The input grows up to
   five lines. A warning above it indicates when the next message would drop
   older turns from the model's context. Those turns remain visible in chat.
+- Once the complete answer appears in chat, type a follow-up and press Enter
+  or click **Send** to cut off speech and keep the answer in history.
+  Esc stops playback without sending your draft.
 - **Settings** opens a separate window. Chat stays usable while you adjust
   the assistant, voice input and voice output. Press Esc in Settings to close it.
 - Under **Voice input**, select a microphone by name and device number.
@@ -78,22 +85,53 @@ discards the recording after 60 seconds. This option requires the XDG
 GlobalShortcuts portal and Gio in the system Python (`/usr/bin/python3`).
 The regular mic controls work independently.
 
-Drag the middle of the pill to move it. Click there to discard a recording
+In the compact overlay, click the keyboard beside the mic to type a message.
+Press Shift+Enter for another line. Press Enter or click the arrow to send. Esc,
+the down arrow or clicking outside collapses the editor and keeps your draft
+for this session. The chat window has its own draft.
+
+Drag the middle of the overlay to move it. Click there to discard a recording
 or stop a reply. During Live or Wake recording or transcription, pressing
 the overlay mic mutes and discards the request. Otherwise, hold it to talk.
 Right-click or use the dots for wake, live, mute, persona and quit controls.
-The expanded pill shows a short preview of your question while thinking.
-While the assistant responds, it previews the reply. Click a finished
-preview to open chat.
-The pill expands automatically during a turn and shrinks when idle.
-Opening the overlay enables speech for the session
-and leaves the saved chat speech preference unchanged.
+The expanded overlay shows a short preview of your question while thinking.
+The overlay returns to compact mode as soon as speech ends. With speech off,
+it shows up to three lines of the answer for eight seconds. Click the text
+to open chat, hold the mic to speak or click the keyboard to reply immediately.
+Opening the overlay, turning on Wake or Live, and using push-to-talk all
+keep your **Speak replies** preference. Change it in Settings or with `/tts on`
+or `/tts off` in the terminal.
 On Wayland, window placement and stacking depend on the compositor.
 
 Development installs include PySide6 Essentials. For a terminal-only install,
 use `uv run --no-dev python -m agent_assistant`. For a desktop install without
 development tools, use `uv run --no-dev --extra desktop python -m agent_assistant --gui`.
 See the [interface walkthrough](docs/INTERFACES.md).
+
+### Voice lab
+
+Select a persona in **Settings**, then choose **Voice output → Open voice lab**.
+The lab uses installed voices and runs locally. Hands-free listening pauses
+while the lab is open and resumes when you close it.
+
+- Choose a Pocket voice or mix up to three English Kokoro voices. The numbers
+  are relative weights. For example, 2 and 3 give a 40% and 60% blend.
+  The first voice determines American or British pronunciation.
+- Adjust speed, effect and intensity. At 0% you hear the unprocessed voice.
+- Enter a sample and click **Preview**. **Stop** interrupts playback.
+  Previews use your reply volume and stay out of chat history.
+- **Save** applies the voice to this persona across sessions. **Cancel**
+  discards the draft. To restore the original voice, click **Reset** then **Save**.
+
+| Persona | Approach | Default voice |
+| --- | --- | --- |
+| Jarvis | Anticipates practical next steps | Alba with Intercom |
+| Iris | Follows the story and listens | Heart, Bella and Nicole |
+| Metis | Weighs tradeoffs and recommends a course of action | Heart, Kore and Bella with Soft Focus |
+| Aegis | Turns goals into concrete next steps | US Onyx and Fenrir with Command |
+
+For Aegis, the three buttons at the top switch between American voice mixes
+while preserving speed and effect settings.
 
 ### Advanced voice settings
 
@@ -133,6 +171,12 @@ for details.
 | `/tts on`, `/tts off` | Enable or disable speech. Enter at an empty prompt skips playback. |
 | `/persona` | Choose a personality and voice. |
 | `/help` | Show all commands. |
+
+In Wake mode, say **Hey** followed by the selected assistant’s name, for
+example **Hey Aegis**. Switching personas changes the wake phrase, voice
+and effect together. Each [persona profile](src/agent_assistant/personas/)
+defines its own voice settings. The local wake model converts the name to
+tokens automatically.
 
 For wake and live modes, run `bash scripts/setup_wake.sh` once.
 A rising pair means wake listening has started. A high tone means speak,

@@ -19,8 +19,7 @@ separate worker for speech synthesis.
 
 The launcher can probe GPU support before the interface opens. Whisper
 chooses its backend when the first recording reaches the turn worker.
-Opening the overlay enables speech for the session and leaves the mic off
-unless a listening mode is already active.
+Switching views preserves the speech preference and current listening mode.
 
 ## How a turn works
 
@@ -50,7 +49,7 @@ listening and speaking indicators stay in sync.
 
 | Package | Responsibility |
 | --- | --- |
-| [interfaces](../src/agent_assistant/interfaces/) | Headless CLI, Qt status pill and Qt chat sharing an output contract |
+| [interfaces](../src/agent_assistant/interfaces/) | Headless CLI, Qt status overlay and Qt chat sharing an output contract |
 | [audio](../src/agent_assistant/audio/) | Capture, resampling, wake and live detection, playback and echo suppression |
 | [speech](../src/agent_assistant/speech/) | Whisper, Pocket TTS, Kokoro, text preparation and voice effects |
 | [llm](../src/agent_assistant/llm/) | Ollama requests, conversation history and streaming replies |
