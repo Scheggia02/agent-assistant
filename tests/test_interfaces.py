@@ -357,6 +357,70 @@ class DesktopTests(unittest.TestCase):
         job.set_result(None)
         self.view._poll()
 
+    def test_long_model_name_fits_header_without_changing_the_prompt(self):
+        chat = self.view.chat
+        chat.resize(chat.minimumSize())
+        self.view.qt.processEvents()
+        width = chat.minimumSizeHint().width()
+        model = "example-very-long-model-identifier:32b-instruct-q4_K_M"
+        self.app.conversation.llm.model = model
+        self.view._selection()
+        self.view.qt.processEvents()
+        self.assertEqual(chat.minimumSizeHint().width(), width)
+        self.assertIn("…", chat.model.text())
+        self.assertEqual(chat.model.toolTip(), model)
+        self.assertEqual(chat.entry.placeholderText(), f"Message {chat.name.text()}")
+        self.assertNotIn(model, chat.name.text())
+        self.assertEqual(chat.info.text(), "Info")
+
+        chat.resize(1400, chat.height())
+        self.view.qt.processEvents()
+        self.assertEqual(chat.model.text(), model)
+        self.app.conversation.llm.model = ""
+        self.view._selection()
+        self.assertEqual(chat.model.text(), "")
+        self.assertEqual(chat.model.toolTip(), "")
+
+    def test_persona_accent_follows_selection_in_both_views(self):
+        from agent_assistant.interfaces.theme import PERSONA_COLORS
+
+        view = self.view
+        for key, accent in PERSONA_COLORS.items():
+            view._select(persona=key)
+            if view.selection_job:
+                view.selection_job.result(timeout=2)
+            view._poll()
+            self.assertIn(accent, view.chat.status.styleSheet())
+            self.assertIn(accent, view.chat.styleSheet())
+            self.assertEqual(view.chat.entry.placeholderText(), f"Message {key.title()}")
+            view._show(True)
+            mark = view.overlay.mark
+            mark.fade.setCurrentTime(mark.fade.duration())
+            self.assertEqual(mark.color.name(), accent)
+            view._show(False)
+
+    @patch("agent_assistant.interfaces.activity.monotonic")
+    def test_indicator_motion_matches_activity(self, clock):
+        from agent_assistant.interfaces.theme import ERROR
+
+        mark = self.view.chat.mark
+
+        def frame(state, elapsed, *, wake=False):
+            clock.return_value = elapsed
+            mark.display(state, self.view.chat.accent, 0, wake)
+            mark.fade.setCurrentTime(mark.fade.duration())
+            return mark.grab().toImage()
+
+        for state in (State.IDLE, State.MUTED, State.LISTENING):
+            self.assertEqual(frame(state, 0), frame(state, 0.5))
+        self.assertNotEqual(
+            frame(State.LISTENING, 0, wake=True), frame(State.LISTENING, 1.8, wake=True)
+        )
+        for state in (State.THINKING, State.EXECUTING_TOOL, State.ERROR):
+            self.assertNotEqual(frame(state, 0), frame(state, 0.3))
+        self.assertEqual(mark.color.name(), ERROR)
+        self.assertEqual(frame(State.ERROR, 1), frame(State.ERROR, 2))
+
     def test_audio_levels_and_states(self):
         view = self.view
         view._show(True)
@@ -366,12 +430,12 @@ class DesktopTests(unittest.TestCase):
         playback.position = 800
         view._poll()
         self.assertEqual(view.overlay.state, State.SPEAKING)
-        self.assertGreater(view.overlay.levels[-1], 0)
+        self.assertGreater(view.overlay.mark.levels[-1], 0)
         playback.end()
         self.app.wake_listener.recording_level = 0.3
         view._poll()
         self.assertEqual(view.overlay.state, State.RECORDING)
-        self.assertEqual(view.overlay.levels[-1], 0.3)
+        self.assertEqual(view.overlay.mark.levels[-1], 0.3)
         self.app.wake_listener.recording_level = None
         self.view._mode(0)
         self.assertEqual(view.overlay.state, State.MUTED)
@@ -480,6 +544,29 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(self.view.settings.thinking.isChecked())
             self.assertFalse(self.view.settings.thinking.isEnabled())
             self.assertTrue(self.app.preferences.thinking)
+
+    def test_mic_distinguishes_standby_from_recording_even_during_silence(self):
+        view = self.view
+        mic = view.chat.mic
+        listener = self.app.wake_listener
+        with patch.object(listener, "thread") as thread:
+            thread.is_alive.return_value = True
+            for live in (False, True):
+                listener.live = live
+                view._poll()
+                standby = mic.grab().toImage()
+                self.assertTrue(mic.isChecked())
+                listener.recording_level = 0.0
+                view._poll()
+                self.assertNotEqual(mic.grab().toImage(), standby)
+                self.assertTrue(mic.isChecked())
+                view._show(True)
+                self.assertEqual(view.overlay.state_label, "Recording")
+                listener.recording_level = None
+                view._poll()
+                self.assertEqual(view.overlay.state_label, "Listening" if live else "Wake word")
+                view._show(False)
+                self.assertEqual(mic.grab().toImage(), standby)
 
     def test_chat_mic_toggles_and_stop_discards(self):
         chat = self.view.chat

@@ -135,7 +135,9 @@ class Conversation:
                 if sources:
                     self.output.write_secondary_activity("\n\nWeb sources:")
                     for url, title in sources.items():
-                        self.output.write_secondary_activity(f"\n- {title} — {url}", url=url)
+                        self.output.write_secondary_activity(
+                            f"\n- {title[:40]} — {url[:50]}", url=url
+                        )
                 return response_dict["content"]
 
             # Reject mixed actions even if the model ignores the advertised tools.

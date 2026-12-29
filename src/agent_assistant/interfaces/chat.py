@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QResizeEvent,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
@@ -23,22 +24,24 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from agent_assistant.interfaces.activity import ActivityMark
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.theme import (
     AMBER,
-    CHAT_STYLE,
     DIM,
     ERROR,
     FONT_FAMILIES,
-    MINT,
+    ICON_INK,
     STATE_COLORS,
     TEXT_PRIMARY,
+    chat_style,
     state_label,
 )
 
@@ -47,26 +50,31 @@ _TURN_GAP = 18  # Above each new speaker.
 _BODY_GAP = 4  # Between a speaker's name and their message.
 
 
-def draw_microphone(painter: QPainter) -> None:
+def draw_microphone(painter: QPainter, *, recording: bool = False) -> None:
     """Draw the shared microphone glyph around the painter origin."""
     painter.drawRoundedRect(QRectF(-3.5, -9.5, 7, 12), 3.5, 3.5)
     painter.drawArc(QRectF(-7, -6.5, 14, 14), 180 * 16, 180 * 16)
     painter.drawLine(0, 8, 0, 10)
     painter.drawLine(-4, 10, 4, 10)
+    if recording:
+        painter.setPen(QPen(QColor(ICON_INK), 1.5))
+        painter.setBrush(QColor(ERROR))
+        painter.drawEllipse(QRectF(5, -11, 6.5, 6.5))
 
 
-def _mic_icon() -> QIcon:
-    icon = QIcon()
-    for state, color in ((QIcon.State.Off, TEXT_PRIMARY), (QIcon.State.On, ERROR)):
-        pixmap = QPixmap(48, 48)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        with QPainter(pixmap) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.translate(24, 24)
-            painter.scale(2, 2)
-            painter.setPen(QPen(QColor(color), 2))
-            draw_microphone(painter)
-        icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
+def _mic_icon(accent: str, *, recording: bool) -> QIcon:
+    pixmap = QPixmap(48, 48)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    with QPainter(pixmap) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(24, 24)
+        painter.scale(2, 2)
+        painter.setPen(QPen(QColor(ICON_INK if recording else accent), 2))
+        draw_microphone(painter, recording=recording)
+    icon = QIcon(pixmap)
+    if recording:
+        # The global shortcut disables clicks, but the recording dot stays visible.
+        icon.addPixmap(pixmap, QIcon.Mode.Disabled)
     return icon
 
 
@@ -96,6 +104,32 @@ def _char_format(color: str, pixel_size: int, *, bold: bool = False) -> QTextCha
 def _open_source(url: QUrl) -> None:
     if url.isValid() and url.scheme() in ("http", "https") and url.host():
         QDesktopServices.openUrl(url)
+
+
+class _ModelLabel(QLabel):
+    """Keep the model family and tag visible without widening the chat."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("model")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_model(self, model: str) -> None:
+        self.setToolTip(model)
+        self.setAccessibleName(model)
+        self._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.setText(
+            self.fontMetrics().elidedText(
+                self.toolTip(), Qt.TextElideMode.ElideMiddle, self.width()
+            )
+        )
 
 
 class MessageEntry(QTextEdit):
@@ -132,7 +166,6 @@ class ConfirmationPanel(QWidget):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setStyleSheet(CHAT_STYLE)
         self.hide()
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -159,13 +192,14 @@ class ChatWindow(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self.accent = DIM
         self.busy = False  # A reply, recording or model switch is running.
         self._can_stop = False
         self._send_on_click = False
+        self._recording = False
         self._activity: tuple[bool, bool, bool, bool] | None = None
 
         self.setWindowTitle("Agent Assistant")
-        self.setStyleSheet(CHAT_STYLE)
         self.resize(790, 585)
         self.setMinimumSize(640, 380)
 
@@ -193,19 +227,26 @@ class ChatWindow(QWidget):
 
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
+        self.mark = ActivityMark(self)
+        header.addWidget(self.mark)
+        header.addSpacing(6)
         identity = QVBoxLayout()
         identity.setSpacing(2)
 
         self.name = QLabel("Assistant")
         self.name.setObjectName("name")
+        self.model = _ModelLabel()
+        title = QHBoxLayout()
+        title.setSpacing(10)
+        title.addWidget(self.name)
+        title.addWidget(self.model, 1)
 
         self.status = QLabel()
         self.status.setObjectName("status")
 
-        identity.addWidget(self.name)
+        identity.addLayout(title)
         identity.addWidget(self.status)
-        header.addLayout(identity)
-        header.addStretch()
+        header.addLayout(identity, 1)
 
         self.info = _button("Info", role="quiet")
         self.info.setAccessibleName("Model and context usage")
@@ -244,7 +285,6 @@ class ChatWindow(QWidget):
 
         self.mic = _button("")
         self.mic.setObjectName("mic")
-        self.mic.setIcon(_mic_icon())
         self.mic.setIconSize(QSize(24, 24))
         self.mic.setFixedSize(40, 40)
         self.mic.setCheckable(True)
@@ -259,20 +299,37 @@ class ChatWindow(QWidget):
         row.addWidget(self.action)
         return composer
 
-    def set_assistant_name(self, name: str) -> None:
-        """Show the persona's name in the header, title and message box."""
+    def set_accent(self, accent: str) -> None:
+        """Keep old messages in their original speaker's colour."""
+        if accent != self.accent:
+            self.accent = accent
+            self.setStyleSheet(chat_style(accent))
+            self._style_mic()
+
+    def _style_mic(self) -> None:
+        self.mic.setStyleSheet(f"background: {self.accent};" if self._recording else "")
+        self.mic.setIcon(_mic_icon(self.accent, recording=self._recording))
+
+    def set_identity(self, name: str, model: str) -> None:
+        """Address the persona directly and keep the model separate in the header."""
         self.name.setText(name)
-        self.setWindowTitle(name)
+        self.model.set_model(model)
+        self.setWindowTitle(f"{name} - {model}" if model else name)
         self.entry.setPlaceholderText(f"Message {name}")
 
     def display(self, state: State, label: str = "") -> None:
-        """Show ``state`` in the header's status line."""
-        text = f"●  {label or state_label(state)}"
-        if self.status.text() == text:
-            return
+        """Show the current state and highlight capture in every input mode."""
+        recording = state == State.RECORDING
+        if self._recording != recording:
+            self._recording = recording
+            self._style_mic()
 
-        self.status.setText(text)
-        self.status.setStyleSheet(f"color: {STATE_COLORS.get(state, DIM)};")
+        text = label or state_label(state)
+        style = f"color: {STATE_COLORS.get(state, self.accent)};"
+        if self.status.text() != text:
+            self.status.setText(text)
+        if self.status.styleSheet() != style:
+            self.status.setStyleSheet(style)
 
     def set_activity(
         self, *, busy: bool, switching: bool, recording: bool, hands_free: bool
@@ -311,7 +368,7 @@ class ChatWindow(QWidget):
         cursor.movePosition(QTextCursor.MoveOperation.End)
 
         if label:
-            color = ERROR if error else DIM if label == "You" else MINT
+            color = ERROR if error else DIM if label == "You" else self.accent
             self._new_block(cursor, _TURN_GAP)
             cursor.insertText(label, _char_format(color, 12, bold=True))
             self._new_block(cursor, _BODY_GAP)

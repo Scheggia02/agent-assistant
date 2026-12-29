@@ -24,7 +24,7 @@ from agent_assistant.interfaces.output import Cue
 from agent_assistant.interfaces.overlay import Overlay
 from agent_assistant.interfaces.push_to_talk import HoldToTalk
 from agent_assistant.interfaces.settings import MODE_LABELS, SettingsDialog
-from agent_assistant.interfaces.theme import style_menu
+from agent_assistant.interfaces.theme import PERSONA_COLORS, style_menu
 
 _log = logging.getLogger(__name__)
 
@@ -365,14 +365,16 @@ class Desktop:
 
     def _selection(self) -> None:
         """Refresh both windows after a model or persona change."""
+        accent = PERSONA_COLORS[self.app.persona]
+        self.chat.set_accent(accent)
+        self.overlay.set_accent(accent)
+        self.last_state = None
         self.settings.sync_selection()
-        name = self.app.conversation.llm.model
+        model = self.app.conversation.llm.model
         self.chat.history.setPlaceholderText(
-            "Ask me anything." if name else "Choose a chat model in Settings to get started."
+            "Ask me anything." if model else "Choose a chat model in Settings to get started."
         )
-        self.chat.set_assistant_name(
-            f"{PERSONAS[self.app.persona].name} - {self.app.conversation.llm.model}"
-        )
+        self.chat.set_identity(PERSONAS[self.app.persona].name, model)
         self._update_warning()
 
     def _select(self, *, model: str = "", persona: str = "") -> None:
@@ -487,7 +489,7 @@ class Desktop:
         self.chat.append(detail, label=self.title, error=True)
 
     def _drain(self, *, discard_transcript: bool = False) -> None:
-        """Keep the full transcript in chat and only two short excerpts for the pill."""
+        """Keep the full transcript in chat and only two short excerpts for the overlay."""
         transcript = ""
         # Qt is the sole consumer. Workers can only add events between these calls.
         while not self.output.events.empty():
@@ -583,10 +585,8 @@ class Desktop:
     def _chat_label(self, state: State) -> str:
         if state == State.RECORDING:
             if self.shortcut_held:
-                return "Recording · release keys to send"
-            return (
-                "Recording · click mic to send" if self.hold.active else "Recording · mic to mute"
-            )
+                return "Recording · release to send"
+            return "Recording · mic to send" if self.hold.active else "Recording · mic to mute"
         if state != State.LISTENING:
             return ""
 
@@ -679,9 +679,9 @@ class Desktop:
             self.overlay.mic_button.setAccessibleName(tip)
             self.chat.display(state, self._chat_label(state))
 
+        wake = state == State.LISTENING and not self.app.wake_listener.live
         if self.compact:
             title, detail = self._context(state)
-            wake = state == State.LISTENING and not self.app.wake_listener.live
             self.overlay.display(
                 state,
                 PERSONAS[self.app.persona].name,
@@ -689,7 +689,10 @@ class Desktop:
                 context_title=title,
                 context_detail=detail,
                 label="Wake word" if wake else "",
+                wake=wake,
             )
+        else:
+            self.chat.mark.display(state, self.chat.accent, level, wake)
 
         interval = IDLE_MS if state in (State.IDLE, State.MUTED, State.NEEDS_INPUT) else ACTIVE_MS
         if self.timer.interval() != interval or not self.timer.isActive():

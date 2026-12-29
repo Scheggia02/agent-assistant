@@ -1,58 +1,55 @@
 """Shared desktop colours, type and styles."""
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMenu
 
 from agent_assistant.interfaces.output import AssistantState as State
 
 WINDOW = "#182027"  # Chat window background.
-BACKGROUND = "#202a32"  # Overlay pill, menus and chat panels.
+BACKGROUND = "#202a32"  # Overlay, menus and chat panels.
 RAISED = "#2a3640"  # Buttons and pickers.
 HOVER = "#33414c"  # Hovered control or menu item.
 PRESSED = "#3b4b57"  # Pressed or toggled-on control.
-BORDER = "#48535b"  # Pill outline, menu border and separators.
+BORDER = "#48535b"  # Overlay outline, menu border and separators.
 BORDER_SUBTLE = "#313d46"  # Quiet outlines inside the chat window.
 SELECTION = "#355572"  # Selected text.
+CORNER_RADIUS = 14  # Chat composer and floating overlay.
 
 TEXT_PRIMARY = "#f0f0eb"
 TEXT_SECONDARY = "#b4c0c5"
 TEXT_DISABLED = "#6f7b83"
-ICON_INK = "#18242b"  # Text and glyphs drawn on a mint or coloured fill.
+ICON_INK = "#18242b"  # Text and glyphs drawn on a coloured fill.
 
-MINT = "#76edc1"
-MINT_HOVER = "#a4ffdf"
+PERSONA_COLORS = {
+    "jarvis": "#8ed6ff",
+    "iris": "#ccb4ff",
+    "metis": "#76edc1",
+    "aegis": "#ffc16b",
+}
 AMBER = "#ffc66e"
 ERROR = "#ff917e"
 DIM = "#acbace"
 
+# Keep warnings and inactive states distinct from the persona accent.
 STATE_COLORS = {
-    State.IDLE: DIM,
-    State.LISTENING: MINT,
-    State.RECORDING: "#6edbff",
-    State.TRANSCRIBING: "#aea6ff",
-    State.THINKING: "#c5a6ff",
-    State.EXECUTING_TOOL: "#c5a6ff",
-    State.REPLYING: "#9bbaff",
-    State.SPEAKING: MINT,
     State.SWITCHING: DIM,
     State.STOPPING: DIM,
     State.MUTED: DIM,
     State.ERROR: ERROR,
     State.NEEDS_INPUT: AMBER,
-    State.COMPLETED: MINT,
     State.AWAITING_CONFIRMATION: AMBER,
 }
 
 
 _LABELS = {
-    State.RECORDING: "Listening",
     State.TRANSCRIBING: "Processing",
     State.REPLYING: "Responding",
 }
 
 
 def state_label(state: State) -> str:
-    """Short status shared by the pill and the chat header."""
+    """Short status shared by the overlay and the chat header."""
     return _LABELS.get(state, state.value)
 
 
@@ -100,9 +97,12 @@ def style_menu(menu: QMenu) -> None:
     menu.setStyleSheet(MENU_STYLE)
 
 
-# Buttons take a "role" property: primary (mint, Send), stop (red outline)
+# Buttons take a "role" property: primary (persona accent), stop (red outline)
 # or quiet (no fill until hovered, for header actions).
-CHAT_STYLE = f"""
+def chat_style(accent: str) -> str:
+    """Build the stylesheet once per persona switch, never on animation frames."""
+    hover = QColor(accent).lighter(112).name()
+    return f"""
 QWidget {{
     background: {WINDOW};
     color: {TEXT_PRIMARY};
@@ -116,11 +116,15 @@ QLabel#name {{
     font-size: 19px;
     font-weight: 600;
 }}
+QLabel#model {{
+    font-size: 13px;
+    color: {TEXT_SECONDARY};
+}}
 QLabel#status {{
     font-size: 13px;
 }}
 QLabel#section {{
-    color: {MINT};
+    color: {accent};
     font-size: 15px;
     font-weight: 600;
 }}
@@ -131,7 +135,7 @@ QToolButton {{
     padding: 2px 0;
 }}
 QToolButton:hover, QToolButton:focus, QToolButton:checked {{
-    color: {MINT};
+    color: {accent};
 }}
 QSlider:horizontal {{
     background: transparent;
@@ -143,7 +147,7 @@ QSlider::groove:horizontal {{
     border-radius: 2px;
 }}
 QSlider::sub-page:horizontal {{
-    background: {MINT};
+    background: {accent};
     border-radius: 2px;
 }}
 QSlider::handle:horizontal {{
@@ -153,7 +157,7 @@ QSlider::handle:horizontal {{
     border-radius: 7px;
 }}
 QSlider::handle:horizontal:focus, QSlider::handle:horizontal:hover {{
-    background: {MINT_HOVER};
+    background: {hover};
 }}
 
 QPushButton, QComboBox, QLineEdit, QSpinBox {{
@@ -176,19 +180,19 @@ QPushButton#mic {{
     padding: 3px;
 }}
 QPushButton#mic:checked {{
-    border-color: {ERROR};
+    border-color: {accent};
 }}
 QCheckBox:disabled {{
     color: {TEXT_DISABLED};
 }}
 QPushButton[role="primary"] {{
-    background: {MINT};
+    background: {accent};
     color: {ICON_INK};
     border: none;
     font-weight: 600;
 }}
 QPushButton[role="primary"]:hover {{
-    background: {MINT_HOVER};
+    background: {hover};
 }}
 QPushButton[role="primary"]:disabled {{
     background: {RAISED};
@@ -231,7 +235,7 @@ QFrame#settings {{
     border-radius: 12px;
 }}
 QFrame#composer {{
-    border-radius: 14px;
+    border-radius: {CORNER_RADIUS}px;
 }}
 QTextEdit#entry {{
     background: transparent;
@@ -257,8 +261,8 @@ QCheckBox::indicator {{
     background: {RAISED};
 }}
 QCheckBox::indicator:checked {{
-    background: {MINT};
-    border-color: {MINT};
+    background: {accent};
+    border-color: {accent};
 }}
 
 QScrollBar:vertical {{
