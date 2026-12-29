@@ -124,6 +124,15 @@ QLabel#section {{
     font-size: 15px;
     font-weight: 600;
 }}
+QToolButton {{
+    background: transparent;
+    border: none;
+    color: {TEXT_SECONDARY};
+    padding: 2px 0;
+}}
+QToolButton:hover, QToolButton:focus, QToolButton:checked {{
+    color: {MINT};
+}}
 QSlider:horizontal {{
     background: transparent;
     min-height: 22px;

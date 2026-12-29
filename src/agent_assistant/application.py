@@ -12,7 +12,7 @@ import sounddevice as sd
 from httpx import HTTPError
 from ollama import RequestError, ResponseError
 
-from agent_assistant.audio.config import WHISPER_THREADS
+from agent_assistant.audio.config import WHISPER_THREADS, VoiceDetection
 from agent_assistant.audio.recorder import AudioRecorder, find_microphone, input_devices
 from agent_assistant.audio.wake import WakeListener
 from agent_assistant.config import (
@@ -46,6 +46,7 @@ class Application:
         self.output = output or Terminal()
         self._installed: dict[str, str] = {}
         self.current_turn: Future | None = None
+        self._wake_job: Future | None = None
         self._preferences_path = preferences_path
         self.preferences = Preferences.load(preferences_path) if preferences_path else Preferences()
         self.persona = self.preferences.persona or DEFAULT_PERSONA
@@ -87,6 +88,7 @@ class Application:
             self._wake_turn,
             self.interrupt,
             playback=self.speech_synthesizer.playback,
+            detection=prefs.detection,
             cue=self.output.cue,
             report_error=self.output.error,
             turn_pending=lambda: (
@@ -111,7 +113,7 @@ class Application:
             if hasattr(self, "conversation"):
                 self.conversation.llm.close()
 
-    def remember(self, **changes: str | int | None) -> None:
+    def remember(self, **changes: str | int | VoiceDetection | None) -> None:
         self.preferences = replace(self.preferences, **changes)
         if self._preferences_path:
             try:
@@ -207,10 +209,16 @@ class Application:
         job = self.current_turn
         return job is not None and not job.done()
 
-    def interrupt(self) -> None:
+    def interrupt(self, *, mute: bool = False) -> None:
+        """Cancel the turn and optionally prevent the listener submitting another one."""
         with self._submission:
+            if mute:
+                self.wake_listener.stop.set()
             self._cancelled.set()
             self.skip_audio()
+        # A listener finishing a recording may need the submission lock to exit.
+        if mute:
+            self.mute()
 
     def skip_audio(self) -> None:
         self._audio_stop.set()
@@ -226,8 +234,15 @@ class Application:
     def _wake_turn(self, audio: np.ndarray) -> Future[None] | None:
         if self.conversation.pending_command is not None:
             return None
-        if not self._stopped and not self.wake_listener.stop.is_set():
-            return self.submit_voice(audio, speech_confirmed=True)
+        with self._submission:
+            if not self._stopped and not self.wake_listener.stop.is_set():
+                self._wake_job = self.submit_voice(audio, speech_confirmed=True)
+                return self._wake_job
+
+    def hands_free_turn_pending(self) -> bool:
+        """Identify a hands-free turn even while the GUI still shows recording."""
+        with self._submission:
+            return self._wake_job is self.current_turn and self.turn_pending()
 
     def _submit(self, turn: Callable[[Event], _T]) -> Future[_T]:
         """Replace a turn atomically when the listener and interface submit together."""
@@ -248,9 +263,15 @@ class Application:
                 return
 
             text = self._transcribe(audio, stop, speech_confirmed)
-            if text and not stop.is_set():
+            if not text:
+                return
+
+            # Interrupt and publishing the transcript must agree on which came first.
+            with self._submission:
+                if stop.is_set():
+                    return
                 self.output.transcription(text)
-                self._reply(text, stop)
+            self._reply(text, stop)
         except Exception as error:  # noqa: BLE001
             # A failed background turn must leave text chat available.
             if not stop.is_set():

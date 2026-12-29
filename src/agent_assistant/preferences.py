@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from agent_assistant.audio.config import FRAME_MS, SILENCE_RANGE_MS, WAIT_RANGE_MS, VoiceDetection
 from agent_assistant.config import PERSONAS
 
 PREFERENCES_PATH = Path(__file__).resolve().parents[2] / "data" / "preferences.json"
@@ -17,6 +18,7 @@ class Preferences:
     persona: str | None = None
     tts_enabled: bool | None = None
     volume: int | None = None
+    detection: VoiceDetection | None = None
     microphone: int | None = None
     microphone_name: str | None = None
 
@@ -48,6 +50,21 @@ class Preferences:
         volume = data.get("volume")
         if type(volume) is int and 0 <= volume <= 100:
             prefs.volume = volume
+
+        detection = data.get("detection")
+        if isinstance(detection, dict):
+            values = {}
+            for key, limits, step in (
+                ("speech_sensitivity", (0, 100), 1),
+                ("wake_sensitivity", (0, 100), 1),
+                ("silence_ms", SILENCE_RANGE_MS, FRAME_MS),
+                ("wait_ms", WAIT_RANGE_MS, FRAME_MS),
+            ):
+                value = detection.get(key)
+                if type(value) is int and limits[0] <= value <= limits[1] and value % step == 0:
+                    values[key] = value
+            if values:
+                prefs.detection = VoiceDetection(**values)
 
         # Older versions kept a separate wake microphone.
         for key in ("microphone", "wake_microphone"):

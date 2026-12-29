@@ -51,9 +51,11 @@ starts the microphone automatically.
 - Under **Voice output**, adjust **Volume** from 0% to 100% as a reply plays.
   This changes the assistant's speech only. The default is 100%. The microphone
   and volume choices are saved across restarts.
-- In chat, click the mic once to record and again to send. **Stop** or Esc
-  discards the recording or interrupts a reply. A running search or model
-  request may show **Stopping…** until it returns.
+- In **Manual** chat mode, click the mic once to record and again to send.
+  **Stop** or Esc discards a recording, cancels transcription or interrupts
+  a reply. If your words are already visible when you cancel before the
+  answer starts, chat marks the request as cancelled. A running search or
+  model request may show **Stopping…** until it returns.
 - In **Settings**, **Thinking** saves your preference across restarts. It is
   disabled for models without thinking support. **Info** shows the active
   model, its capabilities, configured context window, reply reserve and model
@@ -61,7 +63,11 @@ starts the microphone automatically.
   turns, excluding temporary tool results and the in-progress turn.
 - **Live** listens without a wake phrase and sends after a pause. Wait for
   **Live · speak now** between replies. **Wake word** waits for the persona’s
-  phrase. Click the active mic or select **Manual** to mute hands-free input.
+  phrase. Click the active chat mic or select **Manual** to mute hands-free
+  input. During recording or transcription, the mic, **Stop** and Esc all
+  discard the request and switch back to Manual. Once the assistant is
+  thinking or speaking, muting leaves the reply running. Use **Stop** or
+  Esc to interrupt it.
   Run `bash scripts/setup_wake.sh` once before using these modes.
 
 On Linux, enable **Global push-to-talk** in Settings or the overlay menu
@@ -72,7 +78,9 @@ discards the recording after 60 seconds. This option requires the XDG
 GlobalShortcuts portal and Gio in the system Python (`/usr/bin/python3`).
 The regular mic controls work independently.
 
-Drag the middle of the pill to move it. Click there during a reply to stop it.
+Drag the middle of the pill to move it. Click there to discard a recording
+or stop a reply. During Live or Wake recording or transcription, pressing
+the overlay mic mutes and discards the request. Otherwise, hold it to talk.
 Right-click or use the dots for wake, live, mute, persona and quit controls.
 The expanded pill shows a short preview of your question while thinking.
 While the assistant responds, it previews the reply. Click a finished
@@ -86,6 +94,22 @@ Development installs include PySide6 Essentials. For a terminal-only install,
 use `uv run --no-dev python -m agent_assistant`. For a desktop install without
 development tools, use `uv run --no-dev --extra desktop python -m agent_assistant --gui`.
 See the [interface walkthrough](docs/INTERFACES.md).
+
+### Advanced voice settings
+
+Open **Settings → Voice input → Advanced voice settings**. Changes are saved
+automatically and apply to the next hands-free request in chat or the overlay.
+**Reset to defaults** restores only these four controls. Manual recording and
+push-to-talk keep their own start and stop controls.
+
+| Setting | Range | Default | Effect |
+| --- | --- | --- | --- |
+| Speech sensitivity | 0–100% | 50% | Increase if Wake or Live misses your speech. Lower it if background noise triggers recordings. |
+| Wake word sensitivity | 0–100% | 50% | Increase if the assistant misses its wake phrase. Only affects Wake word mode. |
+| Silence before sending | 0.4–4 s | 1.44 s | Increase if Wake or Live sends your question during a pause. |
+| Wait for speech | 2–10 s | 4 s | Time to start speaking after the wake tone before the assistant goes back to waiting. |
+
+Both timers move in 80 ms steps, matching the audio processing interval.
 
 ## Choose a model
 

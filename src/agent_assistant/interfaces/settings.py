@@ -3,20 +3,25 @@
 import sys
 
 import sounddevice as sd
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
+    QScrollArea,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from agent_assistant.application import Application
+from agent_assistant.audio.config import FRAME_MS, SILENCE_RANGE_MS, WAIT_RANGE_MS, VoiceDetection
 from agent_assistant.audio.recorder import input_devices
 from agent_assistant.config import PERSONAS
 
@@ -31,8 +36,8 @@ def _section(column: QVBoxLayout, title: str) -> QVBoxLayout:
     panel.setObjectName("settings")
     column.addWidget(panel)
     controls = QVBoxLayout(panel)
-    controls.setContentsMargins(16, 14, 16, 14)
-    controls.setSpacing(12)
+    controls.setContentsMargins(16, 12, 16, 12)
+    controls.setSpacing(10)
     return controls
 
 
@@ -50,6 +55,98 @@ def _picker(column: QVBoxLayout, name: str) -> QComboBox:
     return picker
 
 
+class _DetectionControls(QWidget):
+    """Edit a single hands-free profile shared by Wake and Live."""
+
+    def __init__(self, app: Application) -> None:
+        super().__init__()
+        self.app = app
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(1, 1)
+        self.speech = self._slider(
+            grid, "Speech sensitivity", "Detect quieter speech in Wake and Live."
+        )
+        self.wake = self._slider(
+            grid, "Wake word sensitivity", "Recognize the wake phrase more easily."
+        )
+        self.silence = self._slider(
+            grid,
+            "Silence before sending",
+            "Pause after speaking in Wake or Live.",
+            SILENCE_RANGE_MS,
+        )
+        self.wait = self._slider(
+            grid, "Wait for speech", "Time to start speaking after the wake tone.", WAIT_RANGE_MS
+        )
+        self.reset = QPushButton("Reset to defaults")
+        self.reset.setAutoDefault(False)
+        self.reset.setToolTip("Reset only these four voice settings")
+        grid.addWidget(self.reset, grid.rowCount(), 0, 1, 3, Qt.AlignmentFlag.AlignRight)
+        self._resetting = False
+        self._set_values(app.wake_listener.detection)
+        self.reset.clicked.connect(self._reset)
+        for slider in (self.speech, self.wake, self.silence, self.wait):
+            slider.valueChanged.connect(self._apply)
+
+    def _slider(
+        self, grid: QGridLayout, name: str, hint: str, durations: tuple[int, int] | None = None
+    ) -> QSlider:
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setAccessibleName(name)
+        slider.setToolTip(hint)
+        slider.setTracking(False)
+        if durations:
+            slider.setRange(durations[0] // FRAME_MS, durations[1] // FRAME_MS)
+        else:
+            slider.setRange(0, 100)
+        label = QLabel(name)
+        label.setBuddy(slider)
+        label.setToolTip(hint)
+        value = QLabel()
+        value.setMinimumWidth(value.fontMetrics().horizontalAdvance("10.00 s"))
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        def display(position: int) -> None:
+            value.setText(f"{position * FRAME_MS / 1000:.2f} s" if durations else f"{position}%")
+
+        slider.sliderMoved.connect(display)
+        slider.valueChanged.connect(display)
+        display(slider.value())
+        row = grid.rowCount()
+        grid.addWidget(label, row, 0)
+        grid.addWidget(slider, row, 1)
+        grid.addWidget(value, row, 2)
+        return slider
+
+    def _set_values(self, detection: VoiceDetection) -> None:
+        self.speech.setValue(detection.speech_sensitivity)
+        self.wake.setValue(detection.wake_sensitivity)
+        self.silence.setValue(detection.silence_ms // FRAME_MS)
+        self.wait.setValue(detection.wait_ms // FRAME_MS)
+
+    def _reset(self) -> None:
+        # Keep the readouts in sync while committing the four changes together.
+        self._resetting = True
+        self._set_values(VoiceDetection())
+        self._resetting = False
+        self._apply()
+
+    def _apply(self) -> None:
+        if self._resetting:
+            return
+        detection = VoiceDetection(
+            speech_sensitivity=self.speech.value(),
+            wake_sensitivity=self.wake.value(),
+            silence_ms=self.silence.value() * FRAME_MS,
+            wait_ms=self.wait.value() * FRAME_MS,
+        )
+        self.app.wake_listener.detection = detection
+        self.app.remember(detection=None if detection == VoiceDetection() else detection)
+
+
 class SettingsDialog(QDialog):
     """Keep the pickers and saved speech controls independent of the chat layout."""
 
@@ -57,10 +154,20 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.app = app
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(450)
-        column = QVBoxLayout(self)
+        self.setMinimumWidth(470)
+        self.resize(470, 560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        layout.addWidget(scroll)
+        self.contents = QWidget()
+        scroll.setWidget(self.contents)
+        column = QVBoxLayout(self.contents)
+        column.setAlignment(Qt.AlignmentFlag.AlignTop)
         column.setContentsMargins(22, 18, 22, 22)
-        column.setSpacing(10)
+        column.setSpacing(8)
 
         assistant = _section(column, "Assistant")
         self.persona = _picker(assistant, "Persona")
@@ -86,6 +193,18 @@ class SettingsDialog(QDialog):
         if sys.platform != "linux":
             self.shortcut.hide()
 
+        self.advanced = QToolButton()
+        self.advanced.setText("Advanced voice settings")
+        self.advanced.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.advanced.setCheckable(True)
+        self.advanced.setArrowType(Qt.ArrowType.RightArrow)
+        self.advanced.setCursor(Qt.CursorShape.PointingHandCursor)
+        inputs.addWidget(self.advanced)
+        self.detection = _DetectionControls(app)
+        self.detection.hide()
+        inputs.addWidget(self.detection)
+        self.advanced.toggled.connect(self._toggle_advanced)
+
         column.addSpacing(4)
         speech = _section(column, "Voice output")
         self.speech = QCheckBox("Speak replies")
@@ -109,10 +228,23 @@ class SettingsDialog(QDialog):
         self.volume.valueChanged.connect(self._volume_changed)
         self.volume.sliderReleased.connect(self._save_volume)
 
+    def _toggle_advanced(self, expanded: bool) -> None:
+        self.advanced.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.detection.setVisible(expanded)
+        # Let Qt recompute the layout before shrinking the dialog.
+        QTimer.singleShot(0, self._fit_height)
+
+    def _fit_height(self) -> None:
+        height = min(
+            self.contents.sizeHint().height(), self.screen().availableGeometry().height() - 80
+        )
+        self.resize(self.width(), height)
+
     def present(self) -> None:
         """Reuse the same dialog and refresh the device list on each opening."""
         if not self.isVisible():
             self._load_devices()
+            self._fit_height()
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -160,6 +292,7 @@ class SettingsDialog(QDialog):
         self.speech.setEnabled(not switching)
         self.speech.setChecked(self.app.tts_enabled)
         self.volume.setEnabled(not switching)
+        self.detection.setEnabled(not switching)
 
     def _load_devices(self) -> None:
         """Refresh only when opening Settings. Listing inputs does not start capture."""

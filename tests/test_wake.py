@@ -4,8 +4,9 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
+from agent_assistant.audio.config import FRAME_MS, VoiceDetection
 from agent_assistant.audio.recorder import AudioRecorder
-from agent_assistant.audio.wake import FRAME_MS, MAX_SILENCE_MS, WakeListener
+from agent_assistant.audio.wake import WakeListener
 from agent_assistant.config import PERSONAS
 
 
@@ -109,7 +110,7 @@ class WakeTests(unittest.TestCase):
         for profile in PERSONAS.values():
             self.wake.profile = profile
             self.wake._load()
-            detector.assert_called_with(profile)
+            detector.assert_called_with(profile, 0.10)
             self.assertIs(self.wake.vad, vad.return_value)
 
     @patch("builtins.print")
@@ -155,7 +156,7 @@ class WakeTests(unittest.TestCase):
 
         pending = Future()
         self.send.return_value = pending
-        silent = MAX_SILENCE_MS // FRAME_MS
+        silent = VoiceDetection().silence_ms // FRAME_MS
         scores = [0.0] * 25 + [0.8] * 3 + [0.0] * silent
         self.wake.vad.predict.side_effect = scores * 2
 
@@ -193,7 +194,7 @@ class WakeTests(unittest.TestCase):
     def test_one_turn_then_rearm_after_reply(self):
         self.wake._wait = Mock(side_effect=[True, False])
         self.wake._frames = Mock(return_value=[self.frame] * 30)
-        silent_frames = (MAX_SILENCE_MS + FRAME_MS - 1) // FRAME_MS
+        silent_frames = (VoiceDetection().silence_ms + FRAME_MS - 1) // FRAME_MS
         self.wake.vad.predict.side_effect = [1, 1] + [0] * silent_frames
 
         def reply(audio):
@@ -300,3 +301,69 @@ class WakeTests(unittest.TestCase):
         self.wake.report_error.assert_not_called()
         self.assertFalse(self.wake.ready)
         self.send.assert_not_called()
+
+    def test_sensitivity_preserves_default_thresholds_and_adjusts_both_directions(self):
+        defaults = VoiceDetection()
+        self.assertEqual(defaults.speech_start, 0.45)
+        self.assertEqual(defaults.speech_continue, 0.25)
+        self.assertEqual(defaults.keyword_threshold, 0.10)
+        low = VoiceDetection(speech_sensitivity=0, wake_sensitivity=0)
+        high = VoiceDetection(speech_sensitivity=100, wake_sensitivity=100)
+        for key in ("speech_start", "speech_continue", "keyword_threshold"):
+            self.assertGreater(getattr(low, key), getattr(defaults, key))
+            self.assertGreater(getattr(defaults, key), getattr(high, key))
+            self.assertGreater(getattr(high, key), 0)
+
+    def test_wake_and_live_use_custom_sensitivity_and_silence(self):
+        self.wake.detection = VoiceDetection(speech_sensitivity=100, silence_ms=400)
+        scores = [0.2, 0.2, 0.12] + [0.0] * 5
+        self.wake._frames = Mock(return_value=[self.frame] * (len(scores) + 1))
+        self.wake.vad.predict.side_effect = scores
+        audio = self.wake._capture()
+        self.assertEqual(len(audio), len(scores) * len(self.frame[0]))
+
+        # Live keeps listening after submission and consumes the extra frame.
+        self.wake.vad.predict.side_effect = scores + [0.0]
+        self.wake._live()
+        self.send.assert_called_once()
+        np.testing.assert_array_equal(self.send.call_args.args[0], audio)
+
+    def test_wait_for_speech_only_applies_after_wake(self):
+        self.wake.detection = VoiceDetection(wait_ms=2000)
+        self.wake._frames = Mock(return_value=[self.frame] * 30)
+        self.wake.vad.predict.return_value = 0
+        self.assertIsNone(self.wake._capture())
+        self.assertEqual(self.wake.vad.predict.call_count, 25)
+        self.wake.vad.predict.reset_mock()
+        self.wake._live()
+        self.assertEqual(self.wake.vad.predict.call_count, 30)
+        self.send.assert_not_called()
+
+    @patch("agent_assistant.audio.wake.NameDetector")
+    def test_wake_sensitivity_can_change_while_waiting(self, detector):
+        self.wake.detector.predict.return_value = False
+        detector.return_value.predict.return_value = True
+
+        def frames(stream):
+            yield self.frame
+            self.wake.detection = VoiceDetection(wake_sensitivity=100)
+            yield self.frame
+
+        self.wake._frames = frames
+        self.assertTrue(self.wake._wait())
+        detector.assert_called_once_with(self.wake.profile, 0.02)
+        detector.return_value.reset.assert_called_once()
+
+    def test_timing_changes_apply_to_next_live_utterance(self):
+        self.wake.detection = VoiceDetection(silence_ms=800)
+
+        def frames(stream):
+            yield self.frame
+            yield self.frame
+            self.wake.detection = VoiceDetection(silence_ms=400)
+            yield from [self.frame] * 10
+
+        self.wake._frames = frames
+        self.wake.vad.predict.side_effect = [1, 1] + [0] * 10
+        self.wake._live()
+        self.assertEqual(len(self.send.call_args.args[0]), 12 * len(self.frame[0]))

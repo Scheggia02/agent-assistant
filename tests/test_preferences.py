@@ -48,11 +48,11 @@ class PreferenceTests(unittest.TestCase):
         for name in (
             "SpeechRecognizer",
             "SpeechSynthesizer",
-            "WakeListener",
             "sd.check_input_settings",
         ):
             self.enterContext(patch(f"agent_assistant.application.{name}"))
 
+        self.wake_factory = self.enterContext(patch("agent_assistant.application.WakeListener"))
         self.enterContext(patch("agent_assistant.application.whisper_backend", return_value="CPU"))
         client = self.enterContext(patch("agent_assistant.llm.ollama_client.Client")).return_value
         client.show.return_value.capabilities = ["completion", "thinking"]
@@ -192,3 +192,26 @@ class PreferenceTests(unittest.TestCase):
         for value in (True, "60", -1, 101, 2.5):
             self.path.write_text(json.dumps({"volume": value, "thinking": True}))
             self.assertEqual(Preferences.load(self.path), Preferences(thinking=True))
+
+    def test_voice_settings_round_trip_and_validate_independently(self):
+        from agent_assistant.audio.config import VoiceDetection
+
+        custom = VoiceDetection(0, 100, 4000, 2000)
+        Preferences(detection=custom).save(self.path)
+        self.assertEqual(Preferences.load(self.path).detection, custom)
+        self.start()
+        self.assertEqual(self.wake_factory.call_args.kwargs["detection"], custom)
+
+        self.path.write_text(
+            json.dumps(
+                {
+                    "detection": {
+                        "speech_sensitivity": True,
+                        "wake_sensitivity": 90,
+                        "silence_ms": 401,
+                        "wait_ms": 11000,
+                    }
+                }
+            )
+        )
+        self.assertEqual(Preferences.load(self.path).detection, VoiceDetection(wake_sensitivity=90))
