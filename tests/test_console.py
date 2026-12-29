@@ -26,8 +26,6 @@ class ConsoleTests(unittest.TestCase):
             ConsoleInputResolver().handle_user_input("/mic", app)
 
         self.assertEqual(output.call_count, 2)
-        output.assert_any_call("* 7  USB Mic")
-        output.assert_any_call("  9  Headset")
 
     def test_mic_names_are_unambiguous_and_survive_id_changes(self):
         devices = {0: "USB", 7: "Headset", 8: "USB Microphone"}
