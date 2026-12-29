@@ -24,6 +24,7 @@ from agent_assistant.application import Application
 from agent_assistant.audio.config import FRAME_MS, SILENCE_RANGE_MS, WAIT_RANGE_MS, VoiceDetection
 from agent_assistant.audio.recorder import input_devices
 from agent_assistant.config import PERSONAS
+from agent_assistant.interfaces.voice_lab import VoiceLab
 
 MODE_LABELS = ("Manual", "Wake word", "Live")
 
@@ -228,6 +229,28 @@ class SettingsDialog(QDialog):
         self.volume.valueChanged.connect(self._volume_changed)
         self.volume.sliderReleased.connect(self._save_volume)
 
+        self.voice_lab = QPushButton("Open voice lab")
+        self.voice_lab.setAutoDefault(False)
+        self.voice_lab.clicked.connect(self._open_voice_lab)
+        speech.addWidget(self.voice_lab)
+
+    def _open_voice_lab(self) -> None:
+        listener = self.app.wake_listener
+        if self.app.turn_pending() or listener.recording_level is not None:
+            return
+
+        # Don't feed the audition back into Live or Wake.
+        resume = listener.active
+        if resume:
+            listener.mute()
+        try:
+            dialog = VoiceLab(self, self.app)
+            dialog.exec()
+            dialog.deleteLater()
+        finally:
+            if resume:
+                listener.start()
+
     def _toggle_advanced(self, expanded: bool) -> None:
         self.advanced.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
         self.detection.setVisible(expanded)
@@ -283,6 +306,7 @@ class SettingsDialog(QDialog):
 
     def sync_activity(self, *, busy: bool, switching: bool, recording: bool, mode: int) -> None:
         """Keep shared controls in sync with changes from the overlay and voice workers."""
+        self.voice_lab.setEnabled(not busy)
         self.model.setEnabled(not busy)
         self.persona.setEnabled(not busy)
         self.device.setEnabled(not busy)

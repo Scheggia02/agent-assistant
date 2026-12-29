@@ -29,9 +29,11 @@ from agent_assistant.interfaces.terminal import Terminal
 from agent_assistant.llm.conversation import Conversation
 from agent_assistant.llm.ollama_client import OllamaClient, model_key
 from agent_assistant.llm.reply import Reply, SpeechStream
+from agent_assistant.personas.persona import Persona
 from agent_assistant.preferences import Preferences
 from agent_assistant.speech.recognizer import TURBO_MODEL, SpeechRecognizer
 from agent_assistant.speech.synthesizer import SpeechSynthesizer
+from agent_assistant.speech.voices import VoiceSettings
 
 _T = TypeVar("_T")
 _MODEL_ERRORS = (ConnectionError, HTTPError, RequestError, ResponseError, ValueError)
@@ -82,7 +84,7 @@ class Application:
         if prefs.volume is not None:
             self.speech_synthesizer.playback.volume = prefs.volume
 
-        self.speech_synthesizer.select_voice(PERSONAS[self.persona])
+        self.speech_synthesizer.select_voice(self.voice_profile(self.persona))
         self.wake_listener = WakeListener(
             self.audio_recorder,
             self._wake_turn,
@@ -113,7 +115,9 @@ class Application:
             if hasattr(self, "conversation"):
                 self.conversation.llm.close()
 
-    def remember(self, **changes: str | int | VoiceDetection | None) -> None:
+    def remember(
+        self, **changes: str | int | VoiceDetection | dict[str, VoiceSettings] | None
+    ) -> None:
         self.preferences = replace(self.preferences, **changes)
         if self._preferences_path:
             try:
@@ -192,13 +196,49 @@ class Application:
     def _select_persona(self, key: str) -> None:
         if key != self.persona:
             profile = PERSONAS[key]
-            self._speech_worker.submit(self.speech_synthesizer.select_voice, profile).result()
+            self._speech_worker.submit(
+                self.speech_synthesizer.select_voice, self.voice_profile(key)
+            ).result()
             self.conversation.system_prompt = system_prompt(key)
             self.persona = key
             if not self._stopped:
                 self.wake_listener.set_persona(profile)
 
         self.remember(persona=key)
+
+    def voice_profile(self, key: str) -> Persona:
+        """Resolve local voice overrides without changing the persona or its wake phrase."""
+        profile = PERSONAS[key]
+        settings = (self.preferences.voices or {}).get(key)
+        return settings.apply(profile) if settings else profile
+
+    def preview_voice(
+        self, speaker: SpeechSynthesizer, settings: VoiceSettings, text: str, stop: Event
+    ) -> Future[None]:
+        """Run the lab's private voice on the same worker as normal speech."""
+        profile = settings.apply(PERSONAS[self.persona])
+
+        def preview() -> None:
+            speaker.select_voice(profile)
+            speaker.speak(text, stop=stop)
+
+        return self._speech_worker.submit(preview)
+
+    def save_voice(self, settings: VoiceSettings) -> Future[None]:
+        """Apply the voice on the speech worker before saving the selected persona's overrides."""
+        key = self.persona
+        profile = PERSONAS[key]
+
+        def save() -> None:
+            self.speech_synthesizer.select_voice(settings.apply(profile))
+            voices = dict(self.preferences.voices or {})
+            if settings == VoiceSettings.from_profile(profile):
+                voices.pop(key, None)
+            else:
+                voices[key] = settings
+            self.remember(voices=voices or None)
+
+        return self._speech_worker.submit(save)
 
     def reset_chat(self) -> None:
         self.interrupt()

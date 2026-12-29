@@ -52,6 +52,81 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(self.view.chat.close)
         self.addCleanup(self.view.timer.stop)
 
+    def test_voice_lab_previews_a_draft_then_saves_only_on_request(self):
+        from agent_assistant.interfaces.voice_lab import VoiceLab
+        from agent_assistant.speech.synthesizer import SpeechSynthesizer
+
+        inventory = {"pocket": ["alba"], "kokoro": ["am_onyx", "am_fenrir", "am_echo"]}
+        speaker = self.app.speech_synthesizer = SpeechSynthesizer()
+        with patch("agent_assistant.interfaces.voice_lab.installed_voices", return_value=inventory):
+            lab = VoiceLab(self.view.settings, self.app)
+        self.assertFalse(lab.voices[1].isEnabled())
+        lab.engine.setCurrentIndex(lab.engine.findData("kokoro"))
+        lab.voices[1].setCurrentIndex(lab.voices[1].findData("am_fenrir"))
+        lab.weights[0].setValue(70)
+        lab.weights[1].setValue(30)
+        lab.effect.setCurrentIndex(lab.effect.findData("G"))
+        lab.intensity.setValue(60)
+        lab.speed.setValue(98)
+        with patch.object(lab.speaker, "speak") as speak:
+            lab.preview.click()
+            lab.job.result(2)
+            lab._poll()
+            speak.assert_called_once_with(lab.line.text(), stop=lab.stop)
+        self.assertIsNone(self.app.preferences.voices)
+        self.assertEqual((speaker.engine, speaker.effect), ("pocket", "C"))
+        self.assertEqual(lab.speaker.intensity, 60)
+        self.assertEqual(lab.speaker._blend, (("am_onyx", 0.7), ("am_fenrir", 0.3)))
+        self.app.conversation.llm.chat.assert_not_called()
+        lab.save.click()
+        lab.job.result(2)
+        lab._poll()
+        self.assertEqual((speaker.engine, speaker.effect, speaker.speed), ("kokoro", "G", 0.98))
+        self.assertEqual(speaker.intensity, 60)
+        self.assertEqual(self.app.preferences.voices, {"jarvis": lab._settings()})
+
+    def test_voice_lab_stop_and_cancel_preserve_original_voice(self):
+        from agent_assistant.interfaces.voice_lab import VoiceLab
+
+        inventory = {"pocket": ["alba"], "kokoro": []}
+        with patch("agent_assistant.interfaces.voice_lab.installed_voices", return_value=inventory):
+            lab = VoiceLab(self.view.settings, self.app)
+        with patch.object(self.app, "preview_voice", return_value=Future()) as preview:
+            lab.preview.click()
+            self.assertEqual(lab.preview.text(), "Stop")
+            lab.preview.click()
+            self.assertTrue(preview.call_args.args[-1].is_set())
+            lab.job.set_result(None)
+            lab._poll()
+            self.assertTrue(lab.save.isEnabled())
+            lab.preview.click()
+            self.assertFalse(lab.stop.is_set())
+            lab.reject()
+            self.assertTrue(lab.stop.is_set())
+        self.assertIsNone(self.app.preferences.voices)
+
+    def test_voice_lab_pauses_and_restores_hands_free_listening(self):
+        from agent_assistant.interfaces.voice_lab import VoiceLab
+
+        listener = self.app.wake_listener
+        listener.live = True
+        listener.thread = Mock()
+        listener.thread.is_alive.return_value = True
+        with (
+            patch(
+                "agent_assistant.interfaces.voice_lab.installed_voices",
+                return_value={"pocket": ["alba"]},
+            ),
+            patch.object(listener, "start") as resume,
+            patch.object(
+                VoiceLab, "exec", side_effect=lambda: self.assertFalse(listener.active)
+            ) as show,
+        ):
+            self.view.settings.voice_lab.click()
+            show.assert_called_once()
+            resume.assert_called_once()
+            self.assertTrue(listener.live)
+
     def test_desktop_model_switch_uses_installed_names_and_recovers_on_failure(self):
         from agent_assistant.llm.ollama_client import OllamaClient
 

@@ -215,3 +215,69 @@ class PreferenceTests(unittest.TestCase):
             )
         )
         self.assertEqual(Preferences.load(self.path).detection, VoiceDetection(wake_sensitivity=90))
+
+    def test_voice_overrides_survive_restart_and_reset_independently(self):
+        from agent_assistant.speech.voices import VoiceSettings
+
+        inventory = {"kokoro": ["am_echo", "am_onyx"], "pocket": ["alba"]}
+        self.enterContext(
+            patch("agent_assistant.preferences.installed_voices", return_value=inventory)
+        )
+        app = self.start()
+        custom = VoiceSettings("kokoro", {"am_echo": 2, "am_onyx": 3}, 1.01, "I", 43)
+        app.change_selection(persona="aegis").result(2)
+        app.save_voice(custom).result(2)
+        app.stop()
+        restored = self.start()
+        expected = custom.apply(PERSONAS["aegis"])
+        self.assertEqual(expected.blend, (("am_echo", 0.4), ("am_onyx", 0.6)))
+        restored.speech_synthesizer.select_voice.assert_called_once_with(expected)
+        restored.change_selection(persona="iris").result(2)
+        restored.speech_synthesizer.select_voice.assert_called_with(PERSONAS["iris"])
+        restored.change_selection(persona="aegis").result(2)
+        restored.speech_synthesizer.select_voice.assert_called_with(expected)
+        restored.save_voice(VoiceSettings.from_profile(PERSONAS["aegis"])).result(2)
+        self.assertIsNone(Preferences.load(self.path).voices)
+
+    def test_invalid_or_missing_voices_fall_back_to_defaults(self):
+        from agent_assistant.speech.voices import VoiceSettings
+
+        self.path.parent.mkdir()
+        self.path.write_text(
+            json.dumps(
+                {
+                    "persona": "removed",
+                    "voices": {
+                        "iris": dict(
+                            engine="kokoro",
+                            weights={"af_heart": 1},
+                            speed=1,
+                            effect="A",
+                            intensity=110,
+                        ),
+                        "aegis": dict(
+                            engine="kokoro",
+                            weights={"am_missing": 1},
+                            speed=1,
+                            effect="A",
+                            intensity=50,
+                        ),
+                        "metis": dict(
+                            engine="kokoro",
+                            weights={"af_heart": 1},
+                            speed=1,
+                            effect="F",
+                            intensity=68,
+                        ),
+                    },
+                }
+            )
+        )
+        with patch(
+            "agent_assistant.preferences.installed_voices", return_value={"kokoro": ["af_heart"]}
+        ):
+            prefs = Preferences.load(self.path)
+        self.assertIsNone(prefs.persona)
+        self.assertEqual(
+            prefs.voices, {"metis": VoiceSettings("kokoro", {"af_heart": 1}, 1, "F", 68)}
+        )

@@ -156,7 +156,7 @@ QSlider::handle:horizontal:focus, QSlider::handle:horizontal:hover {{
     background: {MINT_HOVER};
 }}
 
-QPushButton, QComboBox {{
+QPushButton, QComboBox, QLineEdit, QSpinBox {{
     background: {RAISED};
     border: 1px solid {BORDER_SUBTLE};
     border-radius: 9px;

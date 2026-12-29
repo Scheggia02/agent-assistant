@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from agent_assistant.audio.config import FRAME_MS, SILENCE_RANGE_MS, WAIT_RANGE_MS, VoiceDetection
 from agent_assistant.config import PERSONAS
+from agent_assistant.speech.voices import VoiceSettings, installed_voices
 
 PREFERENCES_PATH = Path(__file__).resolve().parents[2] / "data" / "preferences.json"
 
@@ -19,6 +20,7 @@ class Preferences:
     tts_enabled: bool | None = None
     volume: int | None = None
     detection: VoiceDetection | None = None
+    voices: dict[str, VoiceSettings] | None = None
     microphone: int | None = None
     microphone_name: str | None = None
 
@@ -50,6 +52,21 @@ class Preferences:
         volume = data.get("volume")
         if type(volume) is int and 0 <= volume <= 100:
             prefs.volume = volume
+
+        voices = data.get("voices")
+        if isinstance(voices, dict) and voices:
+            installed = installed_voices()
+            overrides = {}
+            for key, raw in voices.items():
+                if key not in PERSONAS or not isinstance(raw, dict):
+                    continue
+                try:
+                    settings = VoiceSettings(**raw)
+                except (TypeError, ValueError):
+                    continue
+                if all(name in installed[settings.engine] for name in settings.weights):
+                    overrides[key] = settings
+            prefs.voices = overrides or None
 
         detection = data.get("detection")
         if isinstance(detection, dict):

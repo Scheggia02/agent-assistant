@@ -306,6 +306,8 @@ class Desktop:
         if line.startswith("ready "):
             self.settings.shortcut.setText(line.removeprefix("ready "))
         elif line == "press":
+            if QApplication.activeModalWidget() is not None:
+                return
             if self.hold.active or self.selection_job or self.app.conversation.pending_command:
                 return
             self.shortcut_held = True
