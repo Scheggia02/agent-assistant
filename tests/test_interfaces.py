@@ -171,8 +171,149 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.app.conversation.history)
         self.assertEqual(chat.history.toPlainText(), "")
 
+    def test_overlay_sends_with_enter_or_arrow_without_touching_chat_draft(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        view = self.view
+        overlay = view.overlay
+        self.app.tts_enabled = True
+        view.chat.entry.setPlainText("Longer question in progress")
+        view._show(True)
+        self.app.conversation.llm.chat.return_value = {"content": "Hello.", "tool_calls": []}
+        self.app.speech_synthesizer.render.return_value = None
+
+        for question in ("First question", "Follow up"):
+            overlay.keyboard_button.click()
+            overlay.entry.setPlainText("   ")
+            self.assertFalse(overlay.send_button.isEnabled())
+            QTest.keyClick(overlay.entry, Qt.Key.Key_Return)
+            self.assertTrue(overlay.typing)
+            overlay.entry.setPlainText(f"  {question}  ")
+            self.assertTrue(overlay.send_button.isEnabled())
+            if question == "First question":
+                QTest.keyClick(overlay.entry, Qt.Key.Key_Return)
+            else:
+                overlay.send_button.click()
+
+            self.assertFalse(overlay.typing)
+            self.assertFalse(overlay.entry.toPlainText())
+            self.assertFalse(view.chat.isVisible())
+            self.assertEqual(view.chat.entry.toPlainText(), "Longer question in progress")
+            self.app.current_turn.result(2)
+            view._poll()
+            self.assertEqual(overlay.state, State.IDLE)
+            self.assertEqual(view.chat.history.toPlainText().count(question), 1)
+
+        self.assertEqual(len(self.app.conversation.history), 4)
+
+    def test_overlay_shift_enter_grows_and_sends_one_multiline_message(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        self.view._show(True)
+        overlay = self.view.overlay
+        overlay.keyboard_button.click()
+        overlay._finish_resize()
+        initial = overlay.height()
+        lines = ["First", "Second", "Third"]
+        with patch.object(self.app, "submit_text") as submit:
+            for index, line in enumerate(lines):
+                if index:
+                    QTest.keyClick(
+                        overlay.entry, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier
+                    )
+                QTest.keyClicks(overlay.entry, line)
+            self.view.qt.processEvents()
+            overlay._finish_resize()
+            self.assertGreater(overlay.height(), initial)
+            submit.assert_not_called()
+            QTest.keyClick(overlay.entry, Qt.Key.Key_Escape)
+            overlay.keyboard_button.click()
+            QTest.keyClick(overlay.entry, Qt.Key.Key_Return)
+            submit.assert_called_once_with("\n".join(lines))
+            self.assertFalse(overlay.typing)
+
+    def test_overlay_and_voice_modes_preserve_speech_setting(self):
+        with patch.object(self.app.wake_listener, "start"):
+            for enabled in (False, True):
+                self.app.tts_enabled = enabled
+                self.view._show(True)
+                self.assertEqual(self.app.tts_enabled, enabled)
+                for mode in (1, 2, 0):
+                    self.view._mode(mode)
+                    self.assertEqual(self.app.tts_enabled, enabled)
+                self.view._show(False)
+                self.assertEqual(self.view.settings.speech.isChecked(), enabled)
+
+    def test_overlay_editor_focus_and_draft_survive_collapse(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QWidget
+
+        from agent_assistant.interfaces.overlay import EXPANDED_SIZE
+
+        view = self.view
+        view._show(True)
+        overlay = view.overlay
+        outside = QWidget()
+        self.addCleanup(outside.close)
+        outside.show()
+        outside.activateWindow()
+        view.qt.processEvents()
+        compact = overlay.geometry()
+        no_focus = Qt.WindowType.WindowDoesNotAcceptFocus
+
+        for action in ("escape", "outside", "collapse"):
+            QTest.mouseClick(overlay.keyboard_button, Qt.MouseButton.LeftButton)
+            view.qt.processEvents()
+            overlay._finish_resize()
+            self.assertEqual(overlay.size().toTuple(), EXPANDED_SIZE)
+            self.assertFalse(overlay.windowHandle().flags() & no_focus)
+            self.assertTrue(overlay.entry.hasFocus())
+            self.assertEqual(overlay.entry.placeholderText(), f"Message {overlay.assistant_name}…")
+            if action == "escape":
+                QTest.keyClicks(overlay.entry, "Keep this")
+                QTest.keyClick(overlay.entry, Qt.Key.Key_Escape)
+            elif action == "outside":
+                outside.activateWindow()
+            else:
+                overlay.keyboard_button.click()
+            view.qt.processEvents()
+            overlay._finish_resize()
+            self.assertEqual(overlay.geometry(), compact)
+            self.assertFalse(overlay.entry.hasFocus())
+            self.assertTrue(overlay.windowHandle().flags() & no_focus)
+            self.assertEqual(overlay.entry.toPlainText(), "Keep this")
+            self.assertIsNone(self.app.current_turn)
+
+    def test_overlay_draft_yields_to_voice_and_confirmation(self):
+        view = self.view
+        view._show(True)
+        overlay = view.overlay
+        overlay.keyboard_button.click()
+        overlay.entry.setPlainText("Later")
+        self.app.wake_listener.recording_level = 0.0
+        overlay.send_button.click()  # Capture started between desktop updates.
+        self.assertIsNone(self.app.current_turn)
+        view._poll()
+        self.assertFalse(overlay.typing)
+        self.assertFalse(overlay.keyboard_button.isVisible())
+        self.app.wake_listener.recording_level = None
+        view._poll()
+        overlay.keyboard_button.click()
+        self.assertEqual(overlay.entry.toPlainText(), "Later")
+        path = self._request_write()
+        self.assertFalse(overlay.typing)
+        self.assertTrue(overlay.confirmation.isVisible())
+        overlay.keyboard_button.click()
+        self.assertFalse(overlay.typing)
+        self.assertEqual(overlay.entry.toPlainText(), "Later")
+        self.assertEqual(path.read_text(), "before")
+
     def test_hands_free_request_and_answer_preview(self):
         self.view._show(True)
+        self.app.tts_enabled = False
         overlay = self.view.overlay
         self.app.current_turn = job = Future()
         with self.output.status(State.TRANSCRIBING):
@@ -191,11 +332,45 @@ class DesktopTests(unittest.TestCase):
         self.view._poll()
         self.assertEqual(overlay.state, State.COMPLETED)
         self.assertTrue(overlay.context_detail.startswith("Two groups of three."))
-        self.assertLessEqual(len(overlay.context_detail), 70)
+        self.assertGreater(len(overlay.context_detail), 70)
+        self.assertEqual(overlay.context_title, "")
         self.view.preview_until = -1
         self.view._poll()
         self.assertEqual(overlay.state, State.IDLE)
         self.assertEqual(overlay.context_detail, "")
+
+    @patch("agent_assistant.interfaces.desktop.monotonic")
+    def test_silent_preview_allows_typing_before_and_after_timeout(self, clock):
+        from agent_assistant.interfaces.overlay import EXPANDED_SIZE
+
+        clock.return_value = 10
+        view = self.view
+        view._show(True)
+        self.app.tts_enabled = False
+        overlay = view.overlay
+        self.app.current_turn = job = Future()
+        self.output.begin_reply("Jarvis", False)
+        self.output.write("First answer.")
+        job.set_result(None)
+        view._poll()
+        overlay._finish_resize()
+        self.assertEqual(overlay.size().toTuple(), EXPANDED_SIZE)
+        self.assertTrue(overlay.mic_button.isVisible())
+        self.assertTrue(overlay.keyboard_button.isVisible())
+        overlay.keyboard_button.click()
+        overlay.entry.setPlainText("Follow up")
+        clock.return_value = 17.9
+        view._poll()
+        self.assertEqual(overlay.state, State.COMPLETED)
+        clock.return_value = 18
+        view._poll()
+        overlay._finish_resize()
+        self.assertEqual(overlay.state, State.IDLE)
+        self.assertTrue(overlay.typing)
+        self.assertEqual(overlay.size().toTuple(), EXPANDED_SIZE)
+        with patch.object(self.app, "submit_text") as submit:
+            overlay.send_button.click()
+            submit.assert_called_once_with("Follow up")
 
     def _request_write(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -218,6 +393,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_overlay_can_approve_once_without_speaking_the_code_or_content(self):
         self.view._show(True)
+        self.app.tts_enabled = True
         path = self._request_write()
         panel = self.view.overlay.confirmation
         self.view.preview_until = 0
@@ -297,6 +473,7 @@ class DesktopTests(unittest.TestCase):
         self.app.current_turn = job = Future()
         self.output.begin_reply("Iris", False)
         self.output.write("First turn")
+        self.app.tts_enabled = False
         job.set_result(None)
         self.view._poll()
         QTest.mouseClick(self.view.overlay, Qt.MouseButton.LeftButton)
@@ -337,13 +514,12 @@ class DesktopTests(unittest.TestCase):
 
     def test_switch_views_during_turn(self):
         from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import QTextEdit
 
         self.app.current_turn = job = Future()
         self.view.chat.overlay.click()
         self.assertTrue(self.view.overlay.isVisible())
         self.assertTrue(self.view.overlay.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
-        self.assertEqual(self.view.overlay.findChildren(QTextEdit), [])
+        self.assertFalse(self.view.overlay.entry.isVisible())
         self.assertFalse(self.app.wake_listener.active)
         self.output.begin_reply("Jarvis", False)
         self.output.write("One <b>two</b>")
@@ -424,7 +600,6 @@ class DesktopTests(unittest.TestCase):
     def test_audio_levels_and_states(self):
         view = self.view
         view._show(True)
-        self.assertTrue(self.app.tts_enabled)
         playback = self.app.speech_synthesizer.playback
         playback.begin_prepared(np.ones(1600, dtype=np.float32) * 0.05, 16000)
         playback.position = 800
@@ -446,10 +621,11 @@ class DesktopTests(unittest.TestCase):
     def test_overlay_layout_is_automatic_and_session_only(self):
         from agent_assistant.interfaces.overlay import COMPACT_SIZE, EXPANDED_SIZE
 
+        self.app.tts_enabled = False
         self.app.remember(tts_enabled=False)
         with patch.object(self.app, "remember") as remember:
             self.view._show(True)
-            self.assertTrue(self.app.tts_enabled)
+            self.assertFalse(self.app.tts_enabled)
             overlay = self.view.overlay
             overlay.move(120, 110)
             self.view._show(False)
@@ -501,8 +677,8 @@ class DesktopTests(unittest.TestCase):
             self.app.tts_enabled = True
             self.app.submit_voice(np.ones(4800)).result(2)
             self.view._poll()
-            self.assertEqual(self.view.overlay.context_title, "Answer")
-            self.assertEqual(self.view.overlay.context_detail, "Hello.")
+            self.assertEqual(self.view.overlay.state, State.IDLE)
+            self.assertEqual(self.view.preview_until, 0)
             self.app.speech_synthesizer.render.assert_called_once_with("Hello.")
             self.assertEqual(self.app.conversation.history[-1]["content"], "Hello.")
             self.app.stop()  # Unload while the Ollama client is still mocked.
@@ -641,6 +817,70 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(cursor.charFormat().foreground().color().name(), color)
         self.assertEqual(self.view.opening, "The answer")
         self.assertEqual(self.view.latest, "The answer")
+
+    @patch("agent_assistant.audio.playback.sd.OutputStream")
+    def test_chat_follow_up_interrupts_speech_and_keeps_both_turns(self, stream):
+        from threading import Event
+
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        playing = Event()
+
+        def start():
+            stream.call_args.kwargs["callback"](np.zeros((128, 1)), 128, None, None)
+            playing.set()
+
+        stream.return_value.start.side_effect = start
+        chat = self.view.chat
+        self.app.tts_enabled = True
+        self.app.speech_synthesizer.render.side_effect = [(np.ones(1600), 16000), None]
+        self.app.conversation.llm.chat.side_effect = [
+            {"content": "First answer.", "tool_calls": []},
+            {"content": "Second answer.", "tool_calls": []},
+        ]
+        chat.entry.setPlainText("First question")
+        chat.action.click()
+        self.assertTrue(playing.wait(2))
+        self.view._poll()
+        self.assertEqual(self.view.last_state, State.SPEAKING)
+        self.assertEqual(chat.action.text(), "Stop")
+        chat.entry.setPlainText("Follow up")
+        self.assertEqual(chat.action.text(), "Send")
+        QTest.keyClick(chat.entry, Qt.Key.Key_Return)
+        self.app.current_turn.result(2)
+        self.view._poll()
+        stream.return_value.abort.assert_called_once()
+        self.assertEqual(chat.entry.toPlainText(), "")
+        self.assertEqual(
+            [message["content"] for message in self.app.conversation.history],
+            ["First question", "First answer.", "Follow up", "Second answer."],
+        )
+
+    def test_chat_waits_for_last_token_before_enabling_follow_up(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        chat = self.view.chat
+        self.app.current_turn = job = Future()
+        playback = self.app.speech_synthesizer.playback
+        playback.begin_prepared(np.ones(1600), 16000)
+        self.output.begin_reply("Jarvis", False)
+        self.output.write("First sentence.")
+        self.view._poll()
+        with patch.object(self.app, "submit_text") as submit:
+            chat.entry.setPlainText("Next question")
+            self.assertEqual(chat.action.text(), "Stop")
+            QTest.keyClick(chat.entry, Qt.Key.Key_Return)
+            submit.assert_not_called()
+            self.output.write(" Last sentence.")
+            self.output.separator()
+            self.view._poll()
+            self.assertEqual(chat.action.text(), "Send")
+            chat.action.click()
+            submit.assert_called_once_with("Next question")
+        playback.end()
+        job.set_result(None)
 
     def test_stop_press_cannot_send_a_waiting_draft_on_release(self):
         from PySide6.QtCore import Qt

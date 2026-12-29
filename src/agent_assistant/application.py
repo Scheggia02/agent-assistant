@@ -435,12 +435,10 @@ class Application:
 
     def start_wake(self) -> None:
         self.prepare_microphone()
-        self.tts_enabled = True
         self.wake_listener.start(live=False)
 
     def start_live(self) -> None:
         self.prepare_microphone()
-        self.tts_enabled = True
         self.wake_listener.start(live=True)
 
     def mute(self) -> None:
@@ -454,7 +452,6 @@ class Application:
         self.mute()
         try:
             self.interrupt()
-            self.tts_enabled = True
             print(f"Push-to-talk mic {mic.device}. Use /mic to switch.")
             capture()
         finally:

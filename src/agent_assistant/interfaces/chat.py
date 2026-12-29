@@ -197,7 +197,8 @@ class ChatWindow(QWidget):
         self._can_stop = False
         self._send_on_click = False
         self._recording = False
-        self._activity: tuple[bool, bool, bool, bool] | None = None
+        self._follow_up = False
+        self._activity: tuple[bool, bool, bool, bool, bool] | None = None
 
         self.setWindowTitle("Agent Assistant")
         self.resize(790, 585)
@@ -332,15 +333,16 @@ class ChatWindow(QWidget):
             self.status.setStyleSheet(style)
 
     def set_activity(
-        self, *, busy: bool, switching: bool, recording: bool, hands_free: bool
+        self, *, busy: bool, switching: bool, recording: bool, hands_free: bool, follow_up: bool
     ) -> None:
         """Lock what can't change mid-turn and flip Send to Stop."""
         self.mic.setChecked(recording or hands_free)
-        activity = busy, switching, recording, hands_free
+        activity = busy, switching, recording, hands_free, follow_up
         if activity == self._activity:
             return
 
         self._activity = activity
+        self._follow_up = follow_up
         tip = "Send recording" if recording else "Start recording"
         if hands_free:
             tip = "Mute hands-free input and discard any recording"
@@ -391,23 +393,23 @@ class ChatWindow(QWidget):
 
     def _action_pressed(self) -> None:
         # A turn can finish between press and release. Never send a draft on Stop.
-        self._send_on_click = not self.busy
-        if self.busy:
+        self._send_on_click = self.action.property("role") == "primary"
+        if not self._send_on_click:
             self.stop_requested.emit()
 
     def _action_clicked(self) -> None:
-        if self._send_on_click and not self.busy:
+        if self._send_on_click and self.action.property("role") == "primary":
             self.send_requested.emit()
 
     def _sync_action(self) -> None:
         """Make the action button match the current activity."""
-        if self.busy:
+        has_text = bool(self.entry.toPlainText().strip())
+        if self.busy and not (self._follow_up and has_text):
             text, role, enabled = "Stop", "stop", self._can_stop
             tip = "Discard recording or cancel request (Esc)"
         else:
-            has_text = bool(self.entry.toPlainText().strip())
             text, role, enabled = "Send", "primary", has_text
-            tip = "Send (Enter)"
+            tip = "Stop speech and send (Enter)" if self._follow_up else "Send (Enter)"
 
         self.action.setText(text)
         self.action.setEnabled(enabled)

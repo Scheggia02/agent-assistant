@@ -52,8 +52,8 @@ class ConsoleTests(unittest.TestCase):
                 ("/tts", True),
                 ("/tts invalid", True),
                 ("/tts off", False),
-                ("/live", True),
-                ("/reset", True),
+                ("/live", False),
+                ("/reset", False),
             ]:
                 with patch("agent_assistant.interfaces.cli.Terminal.session") as session:
                     session.return_value.prompt.side_effect = [command, "/q"]

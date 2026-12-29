@@ -150,7 +150,7 @@ class PreferenceTests(unittest.TestCase):
             ]
             run_console(app)
 
-        self.assertTrue(app.tts_enabled)
+        self.assertFalse(app.tts_enabled)
         app.stop()
         restored = self.start()
         self.assertEqual(restored.conversation.llm.model, "test:latest")

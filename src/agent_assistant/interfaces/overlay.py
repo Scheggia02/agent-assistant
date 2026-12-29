@@ -1,9 +1,10 @@
-"""Non-activating voice overlay. Desktop owns the turn and preview timing."""
+"""Floating assistant. Only the message editor requests keyboard focus."""
 
 from functools import cache
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -19,6 +20,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QHideEvent,
+    QKeyEvent,
     QMouseEvent,
     QMoveEvent,
     QPainter,
@@ -30,7 +32,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
 from agent_assistant.interfaces.activity import ActivityMark
-from agent_assistant.interfaces.chat import ConfirmationPanel, draw_microphone
+from agent_assistant.interfaces.chat import ConfirmationPanel, MessageEntry, draw_microphone
 from agent_assistant.interfaces.output import AssistantState as State
 from agent_assistant.interfaces.theme import (
     BACKGROUND,
@@ -39,6 +41,7 @@ from agent_assistant.interfaces.theme import (
     DIM,
     FONT_FAMILIES,
     ICON_INK,
+    RAISED,
     STATE_COLORS,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -46,7 +49,7 @@ from agent_assistant.interfaces.theme import (
     state_label,
 )
 
-COMPACT_SIZE = (212, 50)
+COMPACT_SIZE = (242, 50)
 EXPANDED_SIZE = (360, 76)
 ATTENTION_SIZE = (360, 90)
 CONFIRMATION_SIZE = (400, 144)
@@ -55,6 +58,7 @@ SNAP_DISTANCE = 24
 DOCK_MARGIN = 8
 
 _COMPACT = {State.IDLE, State.LISTENING, State.MUTED, State.SWITCHING}
+_CAN_TYPE = {State.IDLE, State.LISTENING, State.MUTED, State.COMPLETED}
 _ATTENTION = {State.ERROR, State.NEEDS_INPUT, State.AWAITING_CONFIRMATION}
 _WORKING = {State.TRANSCRIBING, State.THINKING, State.EXECUTING_TOOL, State.REPLYING}
 _STOPPABLE = _WORKING | {State.RECORDING, State.SPEAKING}
@@ -79,9 +83,9 @@ def _text(
     painter.drawText(x, y, line)
 
 
-def _wrap(text: str, width: int, limit: int) -> list[str]:
+def _wrap(text: str, width: int, limit: int, *, size: int = 10) -> list[str]:
     """Leave the final line intact for _text to elide."""
-    metrics = QFontMetrics(_font(10))
+    metrics = QFontMetrics(_font(size))
     words = text.split()
     lines: list[str] = []
     line = ""
@@ -127,11 +131,12 @@ def _placement(anchor: QRect, size: tuple[int, int], area: QRect) -> QRect:
 
 
 class Overlay(QWidget):
-    """Show one activity without taking focus from the user's application."""
+    """Show the current activity or a quick message editor."""
 
     menu_requested = Signal(QPoint)
     stop_requested = Signal()
     open_chat = Signal()
+    send_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__(
@@ -147,6 +152,7 @@ class Overlay(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
         self.state = State.IDLE
+        self.typing = False
         self.assistant_name = "Assistant"
         self.state_label = self.state.value
         self.context_title = self.context_detail = ""
@@ -163,8 +169,24 @@ class Overlay(QWidget):
         self._settle.timeout.connect(self._place)
 
         self.mic_button = self._button("Hold to talk")
+        self.keyboard_button = self._button("Type a message")
+        self.keyboard_button.clicked.connect(lambda: self.set_typing(not self.typing))
         self.more_button = self._button("Assistant menu")
         self.more_button.clicked.connect(self._menu)
+
+        self.entry = MessageEntry()
+        self.entry.setParent(self)
+        self.entry.hide()
+        self.entry.send.connect(self.send_requested)
+        self.send_button = self._button("Send message (Enter)")
+        self.send_button.hide()
+        self.send_button.setText("↑")
+        self.send_button.setProperty("role", "primary")
+        self.send_button.setEnabled(False)
+        self.entry.textChanged.connect(
+            lambda: self.send_button.setEnabled(bool(self.entry.toPlainText().strip()))
+        )
+        self.send_button.clicked.connect(self.send_requested)
 
         self.confirmation = ConfirmationPanel(self)
         self.resize(*COMPACT_SIZE)
@@ -173,6 +195,7 @@ class Overlay(QWidget):
 
         self._anchor = self.geometry()
         self._target = self.geometry()
+        self.entry.document().documentLayout().documentSizeChanged.connect(self._fit_editor)
 
     def _button(self, name: str) -> QPushButton:
         button = QPushButton(self)
@@ -193,6 +216,52 @@ class Overlay(QWidget):
             self.accent = accent
             style = chat_style(accent)
             self.confirmation.setStyleSheet(style)
+            self.entry.setStyleSheet(
+                style + "QTextEdit#entry { background: " + RAISED + "; border-radius: 9px; }"
+            )
+            self.send_button.setStyleSheet(style + "QPushButton { padding: 0; font-size: 21px; }")
+
+    def set_typing(self, enabled: bool) -> None:
+        """Temporarily accept keyboard focus. Keep unsent text when collapsing."""
+        if enabled == self.typing or (enabled and self.state not in _CAN_TYPE):
+            return
+
+        self.typing = enabled
+        # Set the native flag directly so the animated overlay stays mapped.
+        if handle := self.windowHandle():
+            handle.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, not enabled)
+        if not enabled:
+            self.entry.clearFocus()
+        self.entry.setVisible(enabled)
+        self.send_button.setVisible(enabled)
+        self.mic_button.setVisible(not enabled)
+        self.more_button.setVisible(not enabled)
+        tip = "Collapse (Esc)" if enabled else "Type a message"
+        self.keyboard_button.setToolTip(tip)
+        self.keyboard_button.setAccessibleName(tip)
+
+        if enabled:
+            self.activateWindow()
+            self.entry.setFocus()
+
+        self._position_controls()
+        self._place()
+        self.update()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and self.isVisible()
+            and not self.isActiveWindow()
+        ):
+            self.set_typing(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self.typing and event.key() == Qt.Key.Key_Escape:
+            self.set_typing(False)
+            return
+        super().keyPressEvent(event)
 
     def display(
         self,
@@ -218,14 +287,18 @@ class Overlay(QWidget):
 
         if state != self.state:
             self.state = state
+            if state not in _CAN_TYPE:
+                self.set_typing(False)
+            self.keyboard_button.setVisible(state in _CAN_TYPE)
             confirming = state == State.AWAITING_CONFIRMATION
-            self.mic_button.setVisible(not confirming)
+            self.mic_button.setVisible(not self.typing and not confirming)
             self.confirmation.setVisible(confirming)
             self._position_controls()
             self._place()
 
         if changed:
             self.assistant_name = name
+            self.entry.setPlaceholderText(f"Message {name}…")
             self.state_label = label
             self.context_title = context_title
             self.context_detail = context_detail
@@ -237,10 +310,23 @@ class Overlay(QWidget):
         if changed:
             self.update()
 
+    def _fit_editor(self) -> None:
+        if self.typing:
+            self._position_controls()
+            self._place()
+
     def _position_controls(self) -> None:
         mid = self.height() // 2
+        self.keyboard_button.setGeometry(8 if self.typing else 46, mid - 17, 34, 34)
+        if self.typing:
+            self.mark.hide()
+            height = self.entry.height()
+            self.entry.setGeometry(49, mid - height // 2, self.width() - 105, height)
+            self.send_button.setGeometry(self.width() - 46, mid - 18, 36, 36)
+            return
+
         if self.state in _COMPACT:
-            self.mark.move(52, mid - 10)
+            self.mark.move(87, mid - 10)
         else:
             self.mark.move(48, mid + 10)
         self.mark.setVisible(
@@ -264,8 +350,11 @@ class Overlay(QWidget):
         if self._dragged and self._drag_origin is not None:
             return
 
-        size = COMPACT_SIZE if self.state in _COMPACT else EXPANDED_SIZE
-        if self.state == State.AWAITING_CONFIRMATION:
+        size = COMPACT_SIZE if self.state in _COMPACT and not self.typing else EXPANDED_SIZE
+        if self.typing:
+            width, height = EXPANDED_SIZE
+            size = width, max(height, self.entry.height() + 24)
+        elif self.state == State.AWAITING_CONFIRMATION:
             size = CONFIRMATION_SIZE
         elif self.state in _ATTENTION:
             size = ATTENTION_SIZE
@@ -354,7 +443,7 @@ class Overlay(QWidget):
             self._place()
         elif self.state in _STOPPABLE:
             self.stop_requested.emit()
-        elif self.state in _ATTENTION or self.state == State.COMPLETED:
+        elif not self.typing and (self.state in _ATTENTION or self.state == State.COMPLETED):
             self.open_chat.emit()
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -367,6 +456,10 @@ class Overlay(QWidget):
             painter.drawRoundedRect(
                 QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), CORNER_RADIUS, CORNER_RADIUS
             )
+            if self.state in _CAN_TYPE:
+                self._keyboard(painter)
+            if self.typing:
+                return
             if self.state != State.AWAITING_CONFIRMATION:
                 self._icon(painter, accent)
 
@@ -380,10 +473,26 @@ class Overlay(QWidget):
             if self.state == State.AWAITING_CONFIRMATION:
                 return
             if self.state in _COMPACT:
-                _text(painter, self.assistant_name, 100, mid - 3, 72, _font(12, True), TEXT_PRIMARY)
-                _text(painter, self.state_label, 100, mid + 11, 72, _font(11), accent)
+                _text(painter, self.assistant_name, 134, mid - 3, 72, _font(12, True), TEXT_PRIMARY)
+                _text(painter, self.state_label, 134, mid + 11, 72, _font(11), accent)
             else:
                 self._expanded(painter, mid, accent)
+
+    def _keyboard(self, painter: QPainter) -> None:
+        painter.save()
+        painter.translate(self.keyboard_button.x() + 17, self.height() / 2)
+        painter.setPen(QPen(QColor(TEXT_SECONDARY), 1.6))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.typing:
+            painter.drawLine(-6, -3, 0, 3)
+            painter.drawLine(0, 3, 6, -3)
+        else:
+            painter.drawRoundedRect(QRectF(-11, -7, 22, 14), 3, 3)
+            for x in range(-6, 7, 4):
+                painter.drawPoint(x, -3)
+                painter.drawPoint(x, 0)
+            painter.drawLine(-5, 4, 5, 4)
+        painter.restore()
 
     def _icon(self, painter: QPainter, accent: str) -> None:
         painter.save()
@@ -396,10 +505,7 @@ class Overlay(QWidget):
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
-        if self.state == State.COMPLETED:
-            painter.drawLine(-6, 0, -2, 4)
-            painter.drawLine(-2, 4, 6, -5)
-        elif self.state in _ATTENTION:
+        if self.state in _ATTENTION:
             painter.drawLine(0, -6, 0, 1)
             painter.drawPoint(0, 6)
         elif self.state in _WORKING:
@@ -416,7 +522,15 @@ class Overlay(QWidget):
         painter.restore()
 
     def _expanded(self, painter: QPainter, mid: int, accent: str) -> None:
-        _text(painter, self.assistant_name, 46, mid - 11, 66, _font(10), TEXT_SECONDARY)
+        if self.state == State.COMPLETED:
+            width = self.width() - 130
+            lines = _wrap(self.context_detail, width, 3, size=12)
+            y = mid + 4 - 8 * (len(lines) - 1)
+            for i, line in enumerate(lines):
+                _text(painter, line, 90, y + 16 * i, width, _font(12), TEXT_PRIMARY)
+            return
+
+        _text(painter, self.assistant_name, 50, mid - 11, 66, _font(10), TEXT_SECONDARY)
         font = _font(14, True)
         if QFontMetrics(font).horizontalAdvance(self.state_label) > 66:
             font = _font(12, True)

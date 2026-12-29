@@ -31,8 +31,7 @@ _log = logging.getLogger(__name__)
 SHORTCUT_TIMEOUT_MS = 60_000  # Discard capture if a global key release is lost.
 IDLE_MS = 140  # Poll interval while nothing is happening.
 ACTIVE_MS = 40  # Poll interval while audio or a reply is live.
-ERROR_SECONDS = 6.0  # Long enough to read the attention pill.
-PREVIEW_SECONDS_SPOKEN = 3.0  # Finished reply that was also read aloud.
+ERROR_SECONDS = 6.0  # Long enough to read the attention overlay.
 PREVIEW_SECONDS_SILENT = 8.0  # Finished reply with speech off: time to read.
 LIVE_CHARS = 70  # About two lines of the overlay's detail text.
 
@@ -98,7 +97,8 @@ class DesktopOutput:
         self.events.put(("secondary", text, url))
 
     def separator(self) -> None:
-        pass
+        # Reply emits this after saving the answer, before waiting for speech.
+        self.events.put(("reply_done", "", ""))
 
     def transcription(self, text: str) -> None:
         self.events.put(("user", text, ""))
@@ -161,6 +161,7 @@ class Desktop:
         self.hold = HoldToTalk(app)
         self.overlay = overlay = Overlay()
         overlay.menu_requested.connect(self._menu)
+        overlay.send_requested.connect(self._send)
         overlay.stop_requested.connect(self._stop)
         overlay.open_chat.connect(lambda: self._show(False))
 
@@ -214,10 +215,10 @@ class Desktop:
         self.compact = compact
         self.preview_until = 0.0
         if compact:
-            self.app.tts_enabled = True  # Session only. Keep the saved chat preference.
             self.overlay.show()
             self.chat.hide()
         else:
+            self.overlay.set_typing(False)
             self.chat.show()
             self.chat.raise_()
             self.chat.activateWindow()
@@ -385,6 +386,7 @@ class Desktop:
 
     def _new_request(self, text: str = "") -> None:
         """Clear feedback from the previous turn before a new one starts."""
+        self._answered_turn: Future | None = None
         self.error_until = self.preview_until = 0.0
         self.title = ""
         self.detail = _preview(text)
@@ -466,12 +468,18 @@ class Desktop:
         self._poll()
 
     def _send(self) -> None:
-        text = self.chat.entry.toPlainText().strip()
-        if not text or self.chat.busy:
+        if self.compact and (not self.overlay.typing or self.app.conversation.pending_command):
+            return
+        entry = self.overlay.entry if self.compact else self.chat.entry
+        text = entry.toPlainText().strip()
+
+        if not text or (self._busy() and not self._can_follow_up()):
             return
 
+        entry.clear()
+        if self.compact:
+            self.overlay.set_typing(False)
         self.confirm_command = None
-        self.chat.entry.clear()
         self.chat.append(text, label="You")
         self._new_request(text)
         self.app.submit_text(text)
@@ -510,6 +518,8 @@ class Desktop:
                     self._new_request()
 
                 self.phase = State(text)
+            elif kind == "reply_done":
+                self._answered_turn = self.app.current_turn
             elif kind == "tool":
                 self.phase = State.EXECUTING_TOOL
                 self.title, self.detail = text, _preview(extra)
@@ -534,14 +544,25 @@ class Desktop:
                 self.opening = (self.opening + text)[: 2 * LIVE_CHARS]
                 self.latest = (self.latest + text)[-2 * LIVE_CHARS :]
 
-    def _busy(self) -> bool:
+    def _input_locked(self) -> bool:
         return (
             self.hold.active
             or self.selection_job is not None
-            or self.app.turn_pending()
             or self.app.wake_listener.recording_level is not None
+        )
+
+    def _busy(self) -> bool:
+        return (
+            self._input_locked()
+            or self.app.turn_pending()
             or self.app.speech_synthesizer.playback.active
         )
+
+    def _can_follow_up(self) -> bool:
+        """A completed answer can still be waiting for synthesis or playback."""
+        if self.compact or self._input_locked() or self.app.conversation.pending_command:
+            return False
+        return not self.app.turn_pending() or self.app.current_turn is self._answered_turn
 
     def _activity(self) -> tuple[State, float]:
         """Resolve the visible state in priority order for both windows."""
@@ -611,7 +632,9 @@ class Desktop:
                 return "You asked", self.detail
             case State.REPLYING:
                 return "Answer", _preview(self.latest, latest=True)
-            case State.SPEAKING | State.COMPLETED:
+            case State.COMPLETED:
+                return "", " ".join(_MARKDOWN.sub("", self.opening).split())
+            case State.SPEAKING:
                 return "Answer", _preview(self.opening)
             case _:
                 return "", ""
@@ -645,9 +668,8 @@ class Desktop:
 
         if error := job.exception():
             self._error(error)
-        elif self.opening.strip() and monotonic() >= self.error_until:
-            duration = PREVIEW_SECONDS_SPOKEN if self.app.tts_enabled else PREVIEW_SECONDS_SILENT
-            self.preview_until = monotonic() + duration
+        elif not self.app.tts_enabled and self.opening.strip() and monotonic() >= self.error_until:
+            self.preview_until = monotonic() + PREVIEW_SECONDS_SILENT
 
     def _poll(self) -> None:
         """Update both views without waiting for the worker or the audio callback."""
@@ -661,6 +683,7 @@ class Desktop:
         busy = self._busy()
         self.chat.set_activity(
             busy=busy,
+            follow_up=busy and self._can_follow_up(),
             switching=switching,
             recording=self.hold.active,
             hands_free=self.app.wake_listener.active,
