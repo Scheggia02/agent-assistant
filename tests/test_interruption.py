@@ -39,7 +39,7 @@ class InterruptionTests(unittest.TestCase):
         samples = rng.normal(0, 0.03, 6000).astype(np.float32)
         ref.begin(samples, 16000)
         ref.position = 6000
-        wake = WakeListener(Mock(), Mock(), playback=ref)
+        wake = WakeListener(Mock(), stop_playback_audio=Mock(), send=Mock(), playback=ref)
         wake.wake_detector = Mock()
         wake.wake_detector.predict.return_value = False
         pcm = (samples[4000:5280] * 32767).astype(np.int16)
@@ -202,8 +202,9 @@ class InterruptionTests(unittest.TestCase):
         actions = []
         wake = WakeListener(
             Mock(),
-            lambda audio: actions.append("submit"),
-            lambda: actions.append("interrupt"),
+            stop_playback_audio=Mock(),
+            send=lambda audio: actions.append("submit"),
+            interrupt=lambda: actions.append("interrupt"),
         )
         wake.wake_detector = Mock()
         wake._wait_for_wake_phrase = Mock(side_effect=[True, True, False])
@@ -237,7 +238,8 @@ class InterruptionTests(unittest.TestCase):
             app.start()
             app.start_wake()
             factory.return_value.stop_requested.is_set.return_value = False
-            send, interrupt = factory.call_args.args[1:]
+            send = factory.call_args.kwargs["send"]
+            interrupt = factory.call_args.kwargs["interrupt"]
             first = send(np.ones(16))
             self.assertTrue(started.wait(1))
             self.assertFalse(first.done())

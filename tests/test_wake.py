@@ -6,19 +6,19 @@ import numpy as np
 from agent_assistant.application import Application
 from agent_assistant.audio.config import FRAME_MS, VoiceDetectionData
 from agent_assistant.audio.recorder import AudioRecorder
-from agent_assistant.audio.wake import LIVE_ECHO_TAIL_MS, WakeListener
+from agent_assistant.audio.wake import WakeListener
 from agent_assistant.config import PERSONAS
 
 
 class WakeTests(unittest.TestCase):
     def setUp(self):
         self.send = Mock()
-        self.wake = WakeListener(Mock(), self.send)
+        self.wake = WakeListener(Mock(), stop_playback_audio=Mock(), send=self.send)
         self.wake.wake_detector = Mock()
         self.wake.speech_detector = Mock()
         self.wake._open_microphone = MagicMock()
         self.wake._play_wake_tone = Mock()
-        self.frame = (np.ones(3840, dtype=np.float32), np.zeros(1280, dtype=np.int16))
+        self.frame = (np.ones(3840, dtype=np.float32), np.full(1280, 8192, dtype=np.int16))
 
     @patch("onnxruntime.InferenceSession")
     def test_silero_keeps_state_between_frames_and_resets_per_turn(self, session):
@@ -58,7 +58,7 @@ class WakeTests(unittest.TestCase):
 
     @patch("agent_assistant.audio.wake.sd.InputStream")
     def test_native_callback_buffers_are_copied_and_reframed(self, stream):
-        wake = WakeListener(AudioRecorder(8), self.send)
+        wake = WakeListener(AudioRecorder(8), stop_playback_audio=Mock(), send=self.send)
         samples = np.linspace(-1, 1, 7680, dtype=np.float32)
         with wake._open_microphone() as chunks:
             callback = stream.call_args.kwargs["callback"]
@@ -81,7 +81,7 @@ class WakeTests(unittest.TestCase):
 
         opened = Event()
         stream.return_value.__enter__.side_effect = opened.set
-        wake = WakeListener(AudioRecorder(8), self.send)
+        wake = WakeListener(AudioRecorder(8), stop_playback_audio=Mock(), send=self.send)
         wake.wake_detector = Mock()
         wake.start()
         self.assertTrue(opened.wait(2))
@@ -151,53 +151,55 @@ class WakeTests(unittest.TestCase):
         self.assertEqual(self.wake.mic_label, 7)
         self.assertEqual(app.preferences.microphone, 7)
 
-    def test_live_turns_keep_preroll_and_ignore_playback(self):
-        from concurrent.futures import Future
-
-        pending = Future()
-        self.send.return_value = pending
-        silent = VoiceDetectionData().silence_ms // FRAME_MS
-        scores = [0.0] * 25 + [0.8] * 3 + [0.0] * silent
-        self.wake.speech_detector.predict.side_effect = scores * 2
+    def test_live_keeps_preroll_and_filters_playback_between_requests(self):
+        playback = self.wake.playback = Mock(active=False)
+        playback.suppress.return_value = np.zeros_like(self.frame[1])
+        self.wake.speech_detector.predict.side_effect = lambda pcm: float(pcm.any())
+        silence = (np.zeros_like(self.frame[0]), np.zeros_like(self.frame[1]))
+        pause_frames = self.wake.detection_data.silence_ms // FRAME_MS
 
         def frames(stream):
-            yield from [self.frame] * len(scores)
-            yield from [self.frame] * 60  # Still speaking, no VAD or new submission.
-            pending.set_result(None)
-            yield from [self.frame] * (LIVE_ECHO_TAIL_MS // FRAME_MS)
-            yield from [self.frame] * len(scores)
+            for _ in range(2):
+                yield from [silence] * 25
+                yield from [self.frame] * 3
+                yield from [silence] * pause_frames
+                playback.active = True
+                yield from [self.frame] * 60
+                playback.active = False
 
         self.wake._read_audio_frames = frames
-        self.wake.live = True
         self.wake._run_live_mode()
         self.assertEqual(self.send.call_count, 2)
-        self.assertEqual(self.wake.speech_detector.predict.call_count, len(scores) * 2)
+        self.assertEqual(playback.suppress.call_count, 120)
+        self.wake.stop_playback_audio.assert_not_called()
         self.wake._open_microphone.assert_called_once()
         self.wake._play_wake_tone.assert_not_called()
         for call in self.send.call_args_list:
-            self.assertGreater(len(call.args[0]), (3 + silent) * len(self.frame[0]))
-            self.assertLess(len(call.args[0]), len(scores) * len(self.frame[0]))
+            audio = call.args[0]
+            self.assertGreater(len(audio), (3 + pause_frames) * len(self.frame[1]))
+            self.assertLess(len(audio), (28 + pause_frames) * len(self.frame[1]))
 
-    def test_typed_turn_discards_partial_live_recording_and_speaker_echo(self):
+    def test_typed_turn_discards_partial_live_recording(self):
         self.wake.detection_data = VoiceDetectionData(silence_ms=400)
         self.wake.turn_pending = Mock(return_value=False)
-        self.wake.speech_detector.predict.side_effect = [1.0] * 4 + [0.0] * 5
-        interrupted = (self.frame[0] * 0.5, self.frame[1])
-        silence = (np.zeros_like(self.frame[0]), self.frame[1])
+        self.wake.speech_detector.predict.side_effect = lambda pcm: float(pcm.any())
+        interrupted = (self.frame[0] * 0.5, self.frame[1] // 2)
+        silence = (np.zeros_like(self.frame[0]), np.zeros_like(self.frame[1]))
 
         def frames(stream):
             yield from [interrupted] * 2
             self.wake.turn_pending.return_value = True
             yield interrupted
+            yield from [silence] * 5
+            self.send.assert_not_called()
             self.wake.turn_pending.return_value = False
-            yield from [interrupted] * (LIVE_ECHO_TAIL_MS // FRAME_MS)
             yield from [self.frame] * 2
             yield from [silence] * 5
 
         self.wake._read_audio_frames = frames
         self.wake._run_live_mode()
         self.send.assert_called_once()
-        expected = np.concatenate([self.frame[0]] * 2 + [silence[0]] * 5)
+        expected = np.repeat([0.25, 0.25, 0, 0, 0, 0, 0], len(self.frame[1]))
         np.testing.assert_array_equal(self.send.call_args.args[0], expected)
 
     def test_live_drops_partial_speech_on_mute(self):
@@ -218,7 +220,7 @@ class WakeTests(unittest.TestCase):
         self.wake.speech_detector.predict.side_effect = [1, 1] + [0] * silent_frames
 
         def reply(audio):
-            self.assertEqual(len(audio), (2 + silent_frames) * 3840)
+            self.assertEqual(len(audio), (2 + silent_frames) * len(self.frame[1]))
             self.wake._open_microphone.return_value.__exit__.assert_called_once()
             self.wake._wait_for_wake_phrase.assert_called_once()
 
@@ -233,7 +235,7 @@ class WakeTests(unittest.TestCase):
         self.wake._read_audio_frames = Mock(return_value=[self.frame] * len(scores))
         self.wake.speech_detector.predict.side_effect = scores
         audio = self.wake._record_after_wake()
-        self.assertEqual(len(audio), len(scores) * 3840)
+        self.assertEqual(len(audio), len(scores) * len(self.frame[1]))
 
     def test_weak_background_does_not_start_recording(self):
         self.wake._read_audio_frames = Mock(return_value=[self.frame] * 51)
@@ -340,7 +342,10 @@ class WakeTests(unittest.TestCase):
         self.wake._read_audio_frames = Mock(return_value=[self.frame] * (len(scores) + 1))
         self.wake.speech_detector.predict.side_effect = scores
         audio = self.wake._record_after_wake()
-        self.assertEqual(len(audio), len(scores) * len(self.frame[0]))
+        self.assertEqual(len(audio), len(scores) * len(self.frame[1]))
+
+        self.assertEqual(audio.dtype, np.float32)
+        np.testing.assert_array_equal(audio, 0.25)
 
         # Live keeps listening after submission and consumes the extra frame.
         self.wake.speech_detector.predict.side_effect = scores + [0.0]
@@ -386,4 +391,4 @@ class WakeTests(unittest.TestCase):
         self.wake._read_audio_frames = frames
         self.wake.speech_detector.predict.side_effect = [1, 1] + [0] * 10
         self.wake._run_live_mode()
-        self.assertEqual(len(self.send.call_args.args[0]), 12 * len(self.frame[0]))
+        self.assertEqual(len(self.send.call_args.args[0]), 12 * len(self.frame[1]))

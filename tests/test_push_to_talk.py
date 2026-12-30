@@ -6,6 +6,7 @@ from unittest.mock import Mock, call, patch
 import numpy as np
 from ollama import ChatResponse
 
+from agent_assistant.audio.config import SPEECH_HZ
 from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.interfaces.push_to_talk import HoldToTalk
 from agent_assistant.llm.conversation import Conversation
@@ -44,7 +45,9 @@ class PushToTalkTests(unittest.TestCase):
         self.hold.release(send=True)
         self.stream.assert_called_once()
         self.stream.return_value.close.assert_called_once()
-        self.assertEqual(self.app.submit_voice.call_args.args[0].size, 48000 * 6)
+        audio = self.app.submit_voice.call_args.args[0]
+        self.assertEqual(audio.size, SPEECH_HZ * 6)
+        self.assertEqual(audio.dtype, np.float32)
 
     def test_discard_and_restore_listener(self):
         self.app.wake_listener.active = True

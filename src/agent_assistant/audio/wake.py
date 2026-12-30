@@ -46,6 +46,7 @@ class _LiveRecording:
     frames: list[np.ndarray] = field(default_factory=list)
     consecutive_speech_frames: int = 0
     trailing_silence_ms: int = 0
+    interrupted_playback: bool = False
 
     @property
     def is_recording(self) -> bool:
@@ -376,8 +377,23 @@ class WakeListener:
                 flush=True,
             )
             for samples, pcm in self._read_audio_frames(chunks):
+                playback = self.playback
+                playing = playback is not None and playback.active
+
+                # A typed request supersedes partial speech. After a voice interruption,
+                # keep recording while the interrupted reply finishes shutting down.
+                if self.turn_pending() and not playing and not recording.interrupted_playback:
+                    if self.ready:
+                        recording = _LiveRecording()
+                        self.speech_detector.reset_states()
+                        self.recording_level = None
+                        self.ready = self.is_input_quiet = False
+                        quiet_input_ms = 0
+                    continue
+
                 if not self.ready:
-                    self.cue("ready")
+                    if not playing:
+                        self.cue("ready")
                     self.ready = True
 
                 # A nearly silent mic is a device warning, separate from a pause in speech.
@@ -390,8 +406,7 @@ class WakeListener:
                 self.is_input_quiet = quiet_input_ms >= INPUT_REPORT_MS
 
                 # Filter the assistant's voice before both detection and recording.
-                playback = self.playback
-                if playback is not None and playback.active:
+                if playing and playback is not None:
                     pcm = playback.suppress(pcm)
 
                 speech_score = self.speech_detector.predict(pcm)
@@ -399,7 +414,8 @@ class WakeListener:
                 speech_started = recording.add_frame(
                     filtered_samples, speech_score, self.detection_data
                 )
-                if speech_started and playback is not None and playback.active:
+                if speech_started and playing:
+                    recording.interrupted_playback = True
                     self.stop_playback_audio()
 
                 if not recording.is_recording:
@@ -416,7 +432,6 @@ class WakeListener:
                 if too_long:
                     self.report_error("Recording too long. Try a shorter request.")
                 elif not self.stop_requested.is_set():
-                    # print(f"Voice request submit: {(len(recording.frames) * FRAME_MS) // 1000}s")
                     self.submit_recording(np.concatenate(recording.frames))
 
                 self.recording_level = None

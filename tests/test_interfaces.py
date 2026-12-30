@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
+from agent_assistant.audio.config import INPUT_HZ, SPEECH_HZ
 from agent_assistant.audio.playback_reference import PlaybackReference
 from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.audio.wake import WakeListener
@@ -45,7 +46,9 @@ class DesktopTests(unittest.TestCase):
             Mock(model="test", thinking_enabled=False), "prompt", output=self.output
         )
         self.app.speech_synthesizer = Mock(playback=PlaybackReference())
-        self.app.wake_listener = WakeListener(self.app.audio_recorder, Mock())
+        self.app.wake_listener = WakeListener(
+            self.app.audio_recorder, stop_playback_audio=self.app.skip_audio, send=Mock()
+        )
         self.view = Desktop(self.output, compact=False)
         self.view._setup(self.app)
         self.addCleanup(self.view.overlay.close)
@@ -761,10 +764,11 @@ class DesktopTests(unittest.TestCase):
             submit.assert_not_called()
 
             chat.mic.click()
-            stream.call_args.kwargs["callback"](np.ones((256, 1)), 256, None, None)
+            samples = np.ones((INPUT_HZ // 10, 1), dtype=np.float32)
+            stream.call_args.kwargs["callback"](samples, len(samples), None, None)
             chat.mic.click()
             submit.assert_called_once()
-            self.assertEqual(submit.call_args.args[0].size, 256)
+            self.assertEqual(submit.call_args.args[0].size, SPEECH_HZ // 10)
             self.assertFalse(self.view.hold.active)
 
     def test_stop_during_search_discards_late_results(self):
@@ -1173,11 +1177,12 @@ class DesktopTests(unittest.TestCase):
 
             view._shortcut_event("press")
             view._shortcut_event("press")
-            stream.call_args.kwargs["callback"](np.ones((256, 1)), 256, None, None)
+            samples = np.ones((INPUT_HZ // 10, 1), dtype=np.float32)
+            stream.call_args.kwargs["callback"](samples, len(samples), None, None)
             view._shortcut_event("release")
             view._shortcut_event("release")
             submit.assert_called_once()
-            self.assertEqual(submit.call_args.args[0].size, 256)
+            self.assertEqual(submit.call_args.args[0].size, SPEECH_HZ // 10)
             self.assertFalse(view.hold.active)
             self.assertTrue(view.overlay.mic_button.isEnabled())
 

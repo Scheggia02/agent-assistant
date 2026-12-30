@@ -260,7 +260,7 @@ class Application:
         return turn is not None and not turn.done()
 
     def _live_input_blocked(self) -> bool:
-        """Keep Live silent during a turn and while waiting for explicit approval."""
+        """Report pending work to Live so it can distinguish playback from waiting."""
         return self.turn_pending() or self.conversation.pending_user_command is not None
 
     def interrupt(self, *, mute: bool = False) -> None:

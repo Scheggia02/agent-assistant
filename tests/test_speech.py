@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from agent_assistant.application import Application
-from agent_assistant.audio.config import WHISPER_THREADS
+from agent_assistant.audio.config import SPEECH_HZ, WHISPER_THREADS
 from agent_assistant.audio.recorder import AudioRecorder
 from agent_assistant.interfaces.cli import run_console
 from agent_assistant.speech.recognizer import SpeechRecognizer
@@ -233,7 +233,7 @@ class SpeechTests(unittest.TestCase):
         decode.assert_called_once()
 
     def test_only_manual_recordings_need_whisper_vad(self):
-        audio = np.ones(48000, dtype=np.float32) * 0.125
+        audio = np.ones(SPEECH_HZ, dtype=np.float32) * 0.125
         with (
             patch("faster_whisper.WhisperModel") as model,
             patch("agent_assistant.application.Reply.run") as reply,

@@ -32,7 +32,12 @@ class LiveRecordingTests(unittest.TestCase):
         playback.suppress.side_effect = lambda pcm: pcm
         settings = VoiceDetectionData(silence_ms=400)
         listener = WakeListener(
-            Mock(), stop_playback_audio=stop, send=send, playback=playback, detection=settings
+            Mock(),
+            stop_playback_audio=stop,
+            send=send,
+            playback=playback,
+            detection=settings,
+            turn_pending=lambda: True,
         )
         listener._open_microphone = MagicMock()
         listener.speech_detector = Mock()
@@ -47,7 +52,11 @@ class LiveRecordingTests(unittest.TestCase):
             stop.assert_called_once_with()
             send.assert_not_called()
             # Simulate a slow playback shutdown while the user continues speaking.
-            yield from [frame] * (2 + pause_frames)
+            yield frame
+            stop.assert_called_once_with()
+            playback.active = False
+            # Text generation can still be running after playback stops.
+            yield from [frame] * (1 + pause_frames)
 
         listener._read_audio_frames = frames
         listener._run_live_mode()
