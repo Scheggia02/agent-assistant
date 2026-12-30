@@ -6,8 +6,8 @@ from PySide6.QtWidgets import QMenu
 
 from agent_assistant.interfaces.output import AssistantState as State
 
-WINDOW = "#182027"  # Chat window background.
-BACKGROUND = "#202a32"  # Overlay, menus and chat panels.
+WINDOW = "#171819"  # Chat window background.
+BACKGROUND = "#202326"  # "#202a32"  # Overlay, menus and chat panels.
 RAISED = "#2a3640"  # Buttons and pickers.
 HOVER = "#33414c"  # Hovered control or menu item.
 PRESSED = "#3b4b57"  # Pressed or toggled-on control.
@@ -40,7 +40,6 @@ STATE_COLORS = {
     State.NEEDS_INPUT: AMBER,
     State.AWAITING_CONFIRMATION: AMBER,
 }
-
 
 _LABELS = {
     State.TRANSCRIBING: "Processing",

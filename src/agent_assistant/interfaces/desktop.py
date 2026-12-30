@@ -104,7 +104,7 @@ class DesktopOutput:
         self.events.put(("user", text, ""))
 
     def tool_activity(self, name: str, detail: str = "") -> None:
-        self.events.put(("tool", name, detail))
+        self.events.put(("tool", name, detail[:100] + "..."))
 
     def confirmation(self, command: str, details: str) -> None:
         self.events.put(("confirmation", command, details))

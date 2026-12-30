@@ -49,7 +49,7 @@ from agent_assistant.interfaces.theme import (
     state_label,
 )
 
-COMPACT_SIZE = (242, 50)
+COMPACT_SIZE = (210, 50)
 EXPANDED_SIZE = (360, 76)
 ATTENTION_SIZE = (360, 90)
 CONFIRMATION_SIZE = (400, 144)

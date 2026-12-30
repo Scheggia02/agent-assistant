@@ -252,12 +252,15 @@ class Conversation:
     def _run_tool(self, name: str, args: dict[str, Any], *, confirmed: bool = False) -> str:
         # Keep file contents out of the activity indicator.
         path = args.get("path", args.get("source", ""))
-        self.output.tool_activity(
-            name.replace("_", " ").capitalize(),
-            json.dumps(path, ensure_ascii=False) if path else "",
-        )
+
         try:
-            return execute_tool(name, args, confirmed=confirmed)
+            tool_ret_value = execute_tool(name, args, confirmed=confirmed)
+            self.output.tool_activity(
+                name.replace("_", " ").capitalize(),
+                json.dumps(path, ensure_ascii=False) if path else tool_ret_value,
+            )
+            return tool_ret_value
+
         except (OSError, ValueError, TypeError) as error:
             return f"Tool execution failed: {type(error).__name__}: {error}"
 
