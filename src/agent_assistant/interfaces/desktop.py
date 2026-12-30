@@ -309,7 +309,7 @@ class Desktop:
         elif line == "press":
             if QApplication.activeModalWidget() is not None:
                 return
-            if self.hold.active or self.selection_job or self.app.conversation.pending_command:
+            if self.hold.active or self.selection_job or self.app.conversation.pending_user_command:
                 return
             self.shortcut_held = True
             self._press()
@@ -458,7 +458,7 @@ class Desktop:
     def _decide(self, approve: bool) -> None:
         """Submit the displayed decision once through the same worker as typed input."""
         command = self.confirm_command
-        if not command or command != self.app.conversation.pending_command:
+        if not command or command != self.app.conversation.pending_user_command:
             return
 
         self.confirm_command = None
@@ -468,7 +468,7 @@ class Desktop:
         self._poll()
 
     def _send(self) -> None:
-        if self.compact and (not self.overlay.typing or self.app.conversation.pending_command):
+        if self.compact and (not self.overlay.typing or self.app.conversation.pending_user_command):
             return
         entry = self.overlay.entry if self.compact else self.chat.entry
         text = entry.toPlainText().strip()
@@ -560,7 +560,7 @@ class Desktop:
 
     def _can_follow_up(self) -> bool:
         """A completed answer can still be waiting for synthesis or playback."""
-        if self.compact or self._input_locked() or self.app.conversation.pending_command:
+        if self.compact or self._input_locked() or self.app.conversation.pending_user_command:
             return False
         return not self.app.turn_pending() or self.app.current_turn is self._answered_turn
 
@@ -614,7 +614,7 @@ class Desktop:
         listener = self.app.wake_listener
         if not listener.live:
             return f"Say “{listener.profile.wake_phrase}”"
-        if listener.quiet_input:
+        if listener.is_input_quiet:
             return f"Live · check mic {listener.mic_label} input"
         return "Live · speak now" if listener.ready else "Live · getting ready…"
 
@@ -675,7 +675,7 @@ class Desktop:
         """Update both views without waiting for the worker or the audio callback."""
         self._collect_updates()
         # A reset or another turn invalidates the displayed decision in both views.
-        if self.confirm_command != self.app.conversation.pending_command:
+        if self.confirm_command != self.app.conversation.pending_user_command:
             self.confirm_command = None
         state, level = self._activity()
         self.chat.confirmation.setVisible(state == State.AWAITING_CONFIRMATION)

@@ -175,7 +175,7 @@ class OllamaFlowTests(unittest.TestCase):
         self.addCleanup(app.stop)
         self.llm.set_model("")
         app.conversation = self.conversation
-        app._restore_model()
+        app._select_startup_model()
         with self.assertRaisesRegex(ValueError, "/model"):
             self.llm.chat(messages=[])
 

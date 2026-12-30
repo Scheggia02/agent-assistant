@@ -172,13 +172,13 @@ class ConsoleTests(unittest.TestCase):
             wake.return_value.mute.side_effect = lambda: events.append("mute")
             try:
                 app.start()
-                stop = app._cancelled
+                stop = app._turn_cancelled
 
                 def finish():
                     if stop.wait(2):
                         events.append("interrupted")
 
-                app._worker.submit(finish)
+                app._turn_worker.submit(finish)
             finally:
                 app.stop()
 

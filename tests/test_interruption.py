@@ -40,16 +40,16 @@ class InterruptionTests(unittest.TestCase):
         ref.begin(samples, 16000)
         ref.position = 6000
         wake = WakeListener(Mock(), Mock(), playback=ref)
-        wake.detector = Mock()
-        wake.detector.predict.return_value = False
+        wake.wake_detector = Mock()
+        wake.wake_detector.predict.return_value = False
         pcm = (samples[4000:5280] * 32767).astype(np.int16)
-        wake._stream = Mock(return_value=nullcontext())
-        wake._frames = Mock(return_value=[(samples, pcm)])
-        self.assertFalse(wake._wait())
-        self.assertLess(np.std(wake.detector.predict.call_args.args[0]), 2)
+        wake._open_microphone = Mock(return_value=nullcontext())
+        wake._read_audio_frames = Mock(return_value=[(samples, pcm)])
+        self.assertFalse(wake._wait_for_wake_phrase())
+        self.assertLess(np.std(wake.wake_detector.predict.call_args.args[0]), 2)
         ref.end()
-        self.assertFalse(wake._wait())
-        self.assertIs(wake.detector.predict.call_args.args[0], pcm)
+        self.assertFalse(wake._wait_for_wake_phrase())
+        self.assertIs(wake.wake_detector.predict.call_args.args[0], pcm)
 
     def test_playback_reference_released_on_output_error(self):
         with patch("agent_assistant.speech.synthesizer.PocketEngine"):
@@ -205,11 +205,11 @@ class InterruptionTests(unittest.TestCase):
             lambda audio: actions.append("submit"),
             lambda: actions.append("interrupt"),
         )
-        wake.detector = Mock()
-        wake._wait = Mock(side_effect=[True, True, False])
-        wake._cue = lambda: actions.append("cue")
-        wake._capture = lambda: np.ones(16)
-        wake._listen()
+        wake.wake_detector = Mock()
+        wake._wait_for_wake_phrase = Mock(side_effect=[True, True, False])
+        wake._play_wake_tone = lambda: actions.append("cue")
+        wake._record_after_wake = lambda: np.ones(16)
+        wake._run_listener()
         self.assertEqual(actions, ["interrupt", "cue", "submit"] * 2)
 
     def test_second_wake_interrupts_before_recording_next_request(self):
@@ -236,7 +236,7 @@ class InterruptionTests(unittest.TestCase):
         ):
             app.start()
             app.start_wake()
-            factory.return_value.stop.is_set.return_value = False
+            factory.return_value.stop_requested.is_set.return_value = False
             send, interrupt = factory.call_args.args[1:]
             first = send(np.ones(16))
             self.assertTrue(started.wait(1))

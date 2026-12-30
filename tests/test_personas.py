@@ -69,7 +69,7 @@ class PersonaTests(unittest.TestCase):
         from dataclasses import replace
         from pathlib import Path
 
-        from agent_assistant.audio.wake import NameDetector
+        from agent_assistant.audio.detectors import WakeWordsDetector
 
         def read_keywords(**kwargs):
             return Path(kwargs["keywords_file"]).read_text(encoding="utf-8")
@@ -81,7 +81,7 @@ class PersonaTests(unittest.TestCase):
         ):
             encode = tokenizer.return_value.encode_as_pieces
             encode.return_value = ["▁HE", "Y", "▁N", "OVA"]
-            detector = NameDetector(replace(PERSONAS["jarvis"], name="Nova"), 0.1)
+            detector = WakeWordsDetector(replace(PERSONAS["jarvis"], name="Nova"), 0.1)
             encode.assert_called_once_with("HEY NOVA")
             self.assertEqual(detector.model, "▁HE Y ▁N OVA\n")
 

@@ -5,7 +5,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agent_assistant.audio.config import FRAME_MS, SILENCE_RANGE_MS, WAIT_RANGE_MS, VoiceDetection
+from agent_assistant.audio.config import (
+    FRAME_MS,
+    SILENCE_RANGE_MS,
+    WAIT_RANGE_MS,
+    VoiceDetectionData,
+)
 from agent_assistant.config import PERSONAS
 from agent_assistant.speech.voices import VoiceSettings, installed_voices
 
@@ -19,7 +24,7 @@ class Preferences:
     persona: str | None = None
     tts_enabled: bool | None = None
     volume: int | None = None
-    detection: VoiceDetection | None = None
+    detection: VoiceDetectionData | None = None
     voices: dict[str, VoiceSettings] | None = None
     microphone: int | None = None
     microphone_name: str | None = None
@@ -81,7 +86,7 @@ class Preferences:
                 if type(value) is int and limits[0] <= value <= limits[1] and value % step == 0:
                     values[key] = value
             if values:
-                prefs.detection = VoiceDetection(**values)
+                prefs.detection = VoiceDetectionData(**values)
 
         # Older versions kept a separate wake microphone.
         for key in ("microphone", "wake_microphone"):

@@ -68,11 +68,11 @@ input during replies. A falling pair confirms `/mute`.
    Only desktop launches import PySide6. [Application.start](../src/agent_assistant/application.py)
    restores preferences and checks the [model selection order](MODELS.md).
 2. The CLI and chat call `submit_text`. Manual capture, wake and live modes
-   call `submit_voice`. Both go through `_submit`, which cancels the last
+   call `submit_voice`. Both go through `_queue_turn`, which cancels the last
    turn and queues the new one with its own stop event.
-3. For voice, `_voice_turn` calls `_transcribe`. The first recording loads
+3. For voice, `_process_voice_request` calls `_transcribe_recording`. The first recording loads
    [Whisper](../src/agent_assistant/speech/recognizer.py). A nonempty
-   transcript joins typed input at `_reply`.
+   transcript joins typed input at `_generate_reply`.
 4. [Reply.run](../src/agent_assistant/llm/reply.py) calls
    [Conversation.ask](../src/agent_assistant/llm/conversation.py).
    `_build_messages` keeps the persona prompt, recent complete exchanges

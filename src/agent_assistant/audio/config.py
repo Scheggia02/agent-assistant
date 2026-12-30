@@ -22,7 +22,7 @@ WAIT_RANGE_MS = (2000, 10000)
 
 
 @dataclass(frozen=True)
-class VoiceDetection:
+class VoiceDetectionData:
     """Hands-free sensitivity percentages and durations in whole audio frames (ms)."""
 
     speech_sensitivity: int = 50

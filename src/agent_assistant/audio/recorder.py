@@ -104,7 +104,7 @@ class Recording:
         try:
             self.stream.close()
             if send and self.frames:
-                return np.concatenate(self.frames)
+                return self.recorder.resample(np.concatenate(self.frames))
         finally:
             self.stream = None
             self.frames.clear()

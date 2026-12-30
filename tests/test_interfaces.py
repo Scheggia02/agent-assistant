@@ -70,20 +70,20 @@ class DesktopTests(unittest.TestCase):
         lab.speed.setValue(98)
         with patch.object(lab.speaker, "speak") as speak:
             lab.preview.click()
-            lab.job.result(2)
-            lab._poll()
-            speak.assert_called_once_with(lab.line.text(), stop=lab.stop)
+            lab.voice_task.result(2)
+            lab._check_task_completion()
+            speak.assert_called_once_with(lab.line.text(), stop=lab.preview_stop)
         self.assertIsNone(self.app.preferences.voices)
         self.assertEqual((speaker.engine, speaker.effect), ("pocket", "C"))
         self.assertEqual(lab.speaker.intensity, 60)
         self.assertEqual(lab.speaker._blend, (("am_onyx", 0.7), ("am_fenrir", 0.3)))
         self.app.conversation.llm.chat.assert_not_called()
         lab.save.click()
-        lab.job.result(2)
-        lab._poll()
+        lab.voice_task.result(2)
+        lab._check_task_completion()
         self.assertEqual((speaker.engine, speaker.effect, speaker.speed), ("kokoro", "G", 0.98))
         self.assertEqual(speaker.intensity, 60)
-        self.assertEqual(self.app.preferences.voices, {"jarvis": lab._settings()})
+        self.assertEqual(self.app.preferences.voices, {"jarvis": lab._read_settings()})
 
     def test_voice_lab_stop_and_cancel_preserve_original_voice(self):
         from agent_assistant.interfaces.voice_lab import VoiceLab
@@ -91,18 +91,18 @@ class DesktopTests(unittest.TestCase):
         inventory = {"pocket": ["alba"], "kokoro": []}
         with patch("agent_assistant.interfaces.voice_lab.installed_voices", return_value=inventory):
             lab = VoiceLab(self.view.settings, self.app)
-        with patch.object(self.app, "preview_voice", return_value=Future()) as preview:
+        with patch.object(self.app, "submit_speech_task", side_effect=lambda task: Future()):
             lab.preview.click()
             self.assertEqual(lab.preview.text(), "Stop")
             lab.preview.click()
-            self.assertTrue(preview.call_args.args[-1].is_set())
-            lab.job.set_result(None)
-            lab._poll()
+            self.assertTrue(lab.preview_stop.is_set())
+            lab.voice_task.set_result(None)
+            lab._check_task_completion()
             self.assertTrue(lab.save.isEnabled())
             lab.preview.click()
-            self.assertFalse(lab.stop.is_set())
+            self.assertFalse(lab.preview_stop.is_set())
             lab.reject()
-            self.assertTrue(lab.stop.is_set())
+            self.assertTrue(lab.preview_stop.is_set())
         self.assertIsNone(self.app.preferences.voices)
 
     def test_voice_lab_pauses_and_restores_hands_free_listening(self):
@@ -409,7 +409,7 @@ class DesktopTests(unittest.TestCase):
         self.app.current_turn.result(2)
         self.view._poll()
         self.assertEqual(path.read_text(), "<secret> & more")
-        self.assertIsNone(self.app.conversation.pending_command)
+        self.assertIsNone(self.app.conversation.pending_user_command)
         self.assertFalse(panel.isVisible())
         self.assertIn("Write file", self.view.chat.history.toPlainText())
         self.app.conversation.llm.chat.assert_called_once()
@@ -424,13 +424,13 @@ class DesktopTests(unittest.TestCase):
         self.app.current_turn.result(2)
         self.view._poll()
         self.assertFalse(self.view.chat.confirmation.isVisible())
-        self.assertIsNone(self.app.conversation.pending_command)
+        self.assertIsNone(self.app.conversation.pending_user_command)
         self.assertEqual(path.read_text(), "before")
         self.app.conversation.llm.chat.assert_called_once()
 
     def test_hands_free_input_cannot_replace_the_pending_decision(self):
         path = self._request_write()
-        self.assertIsNone(self.app._wake_turn(np.ones(100)))
+        self.assertIsNone(self.app._submit_user_spoken_recording(np.ones(100)))
         self.view._poll()
         self.assertTrue(self.view.chat.confirmation.isVisible())
         self.assertEqual(path.read_text(), "before")
@@ -459,7 +459,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("Calculator", self.view.chat.history.toPlainText())
 
         QTest.mouseClick(overlay, Qt.MouseButton.LeftButton)
-        self.assertTrue(self.app._cancelled.is_set())
+        self.assertTrue(self.app._turn_cancelled.is_set())
         job.set_result(None)
         self.view._poll()
         self.assertEqual(overlay.state, State.IDLE)
@@ -529,7 +529,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.view.chat.isVisible())
         self.assertIn("One <b>two</b>", self.view.chat.history.toPlainText())
         self.view._stop()
-        self.assertTrue(self.app._cancelled.is_set())
+        self.assertTrue(self.app._turn_cancelled.is_set())
         job.set_result(None)
         self.view._poll()
 
@@ -792,7 +792,7 @@ class DesktopTests(unittest.TestCase):
                 self.view._poll()
                 chat.action.click()
                 self.assertEqual(self.view.last_state, State.STOPPING)
-                self.assertTrue(self.app._audio_stop.is_set())
+                self.assertTrue(self.app._playback_stop.is_set())
             finally:
                 finish.set()
             self.app.current_turn.result(2)
@@ -904,18 +904,18 @@ class DesktopTests(unittest.TestCase):
         from PySide6.QtTest import QTest
 
         listener = self.app.wake_listener
-        listener.vad = Mock()
-        listener.vad.predict.return_value = 1.0
-        listener.detector = Mock()
-        listener._wait = Mock(return_value=True)
-        listener._cue = Mock()
+        listener.speech_detector = Mock()
+        listener.speech_detector.predict.return_value = 1.0
+        listener.wake_detector = Mock()
+        listener._wait_for_wake_phrase = Mock(return_value=True)
+        listener._play_wake_tone = Mock()
         recording = Event()
 
         def frames(stream):
             for _ in range(2):
                 yield np.ones(3840), np.ones(1280)
             recording.set()
-            listener.stop.wait(2)
+            listener.stop_requested.wait(2)
 
         chat, overlay = self.view.chat, self.view.overlay
         controls = {
@@ -926,8 +926,8 @@ class DesktopTests(unittest.TestCase):
             "overlay center": lambda: QTest.mouseClick(overlay, Qt.MouseButton.LeftButton),
         }
         with (
-            patch.object(listener, "_stream"),
-            patch.object(listener, "_frames", frames),
+            patch.object(listener, "_open_microphone"),
+            patch.object(listener, "_read_audio_frames", frames),
             patch("agent_assistant.audio.recorder.sd.InputStream") as stream,
         ):
             for mode in (1, 2):
@@ -947,7 +947,7 @@ class DesktopTests(unittest.TestCase):
                         self.assertFalse(self.view.hold.active)
                         self.assertEqual(self.view.settings.mode.currentText(), "Manual")
                         self.assertFalse(self.view.chat.mic.isChecked())
-                        listener.send.assert_not_called()
+                        listener.submit_recording.assert_not_called()
 
     def test_cancel_during_automatic_transcription_discards_late_words(self):
         from threading import Event
@@ -969,10 +969,10 @@ class DesktopTests(unittest.TestCase):
                 finish.clear()
                 listener.thread = Mock()
                 listener.thread.is_alive.return_value = True
-                listener.stop.clear()
+                listener.stop_requested.clear()
                 listener.recording_level = 0.1
                 self.view._poll()
-                job = self.app._wake_turn(np.ones(4800))
+                job = self.app._submit_user_spoken_recording(np.ones(4800))
                 listener.recording_level = None
                 try:
                     self.assertTrue(started.wait(2))
@@ -1005,7 +1005,7 @@ class DesktopTests(unittest.TestCase):
         self.app.speech_recognizer = Mock()
         self.app.speech_recognizer.transcribe.return_value = "My question"
         self.app.conversation.llm.chat.side_effect = answer
-        job = self.app._wake_turn(np.ones(4800))
+        job = self.app._submit_user_spoken_recording(np.ones(4800))
         try:
             self.assertTrue(started.wait(2))
             self.view._poll()
@@ -1232,7 +1232,7 @@ class DesktopTests(unittest.TestCase):
 
     @patch("agent_assistant.interfaces.settings.input_devices", return_value={3: "Headset"})
     def test_voice_controls_apply_and_reset_without_changing_volume(self, devices):
-        from agent_assistant.audio.config import VoiceDetection
+        from agent_assistant.audio.config import VoiceDetectionData
 
         settings = self.view.settings
         self.view.chat.settings_button.click()
@@ -1246,13 +1246,13 @@ class DesktopTests(unittest.TestCase):
         controls.wake.setValue(0)
         controls.silence.setValue(controls.silence.minimum())
         controls.wait.setValue(controls.wait.maximum())
-        expected = VoiceDetection(75, 0, 400, 10000)
+        expected = VoiceDetectionData(75, 0, 400, 10000)
         self.assertEqual(self.app.preferences.detection, expected)
-        self.assertEqual(self.app.wake_listener.detection, expected)
+        self.assertEqual(self.app.wake_listener.detection_data, expected)
         with patch.object(self.app, "remember", wraps=self.app.remember) as remember:
             controls.reset.click()
             remember.assert_called_once_with(detection=None)
-        self.assertEqual(self.app.wake_listener.detection, VoiceDetection())
+        self.assertEqual(self.app.wake_listener.detection_data, VoiceDetectionData())
         self.assertEqual(controls.speech.value(), 50)
         self.assertEqual(controls.wake.value(), 50)
         self.assertIsNone(self.app.preferences.detection)

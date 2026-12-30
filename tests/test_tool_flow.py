@@ -84,7 +84,7 @@ class ToolFlowTests(unittest.TestCase):
         spoken = []
         with patch("sys.stdout", new_callable=StringIO) as screen:
             chat.ask("replace notes", on_text=spoken.append)
-            command = chat.pending_command
+            command = chat.pending_user_command
             self.assertIn(command, screen.getvalue())
             self.assertIn("private", screen.getvalue())
             self.assertNotIn(command, "".join(spoken))

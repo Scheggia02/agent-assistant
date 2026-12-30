@@ -21,7 +21,12 @@ from PySide6.QtWidgets import (
 )
 
 from agent_assistant.application import Application
-from agent_assistant.audio.config import FRAME_MS, SILENCE_RANGE_MS, WAIT_RANGE_MS, VoiceDetection
+from agent_assistant.audio.config import (
+    FRAME_MS,
+    SILENCE_RANGE_MS,
+    WAIT_RANGE_MS,
+    VoiceDetectionData,
+)
 from agent_assistant.audio.recorder import input_devices
 from agent_assistant.config import PERSONAS
 from agent_assistant.interfaces.voice_lab import VoiceLab
@@ -87,7 +92,7 @@ class _DetectionControls(QWidget):
         self.reset.setToolTip("Reset only these four voice settings")
         grid.addWidget(self.reset, grid.rowCount(), 0, 1, 3, Qt.AlignmentFlag.AlignRight)
         self._resetting = False
-        self._set_values(app.wake_listener.detection)
+        self._set_values(app.wake_listener.detection_data)
         self.reset.clicked.connect(self._reset)
         for slider in (self.speech, self.wake, self.silence, self.wait):
             slider.valueChanged.connect(self._apply)
@@ -122,7 +127,7 @@ class _DetectionControls(QWidget):
         grid.addWidget(value, row, 2)
         return slider
 
-    def _set_values(self, detection: VoiceDetection) -> None:
+    def _set_values(self, detection: VoiceDetectionData) -> None:
         self.speech.setValue(detection.speech_sensitivity)
         self.wake.setValue(detection.wake_sensitivity)
         self.silence.setValue(detection.silence_ms // FRAME_MS)
@@ -131,21 +136,21 @@ class _DetectionControls(QWidget):
     def _reset(self) -> None:
         # Keep the readouts in sync while committing the four changes together.
         self._resetting = True
-        self._set_values(VoiceDetection())
+        self._set_values(VoiceDetectionData())
         self._resetting = False
         self._apply()
 
     def _apply(self) -> None:
         if self._resetting:
             return
-        detection = VoiceDetection(
+        detection = VoiceDetectionData(
             speech_sensitivity=self.speech.value(),
             wake_sensitivity=self.wake.value(),
             silence_ms=self.silence.value() * FRAME_MS,
             wait_ms=self.wait.value() * FRAME_MS,
         )
-        self.app.wake_listener.detection = detection
-        self.app.remember(detection=None if detection == VoiceDetection() else detection)
+        self.app.wake_listener.detection_data = detection
+        self.app.remember(detection=None if detection == VoiceDetectionData() else detection)
 
 
 class SettingsDialog(QDialog):

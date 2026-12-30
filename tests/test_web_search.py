@@ -198,7 +198,7 @@ class SearchTests(unittest.TestCase):
         self.assertIn("separately", chat.ask("search and delete"))
         self.provider.assert_not_called()
         self.assertIn("separate request", chat.ask("news"))
-        self.assertIsNone(chat.pending_command)
+        self.assertIsNone(chat.pending_user_command)
         self.provider.assert_called_once()
 
     def test_protocol_relative_source(self):

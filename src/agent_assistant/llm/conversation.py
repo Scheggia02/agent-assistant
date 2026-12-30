@@ -53,12 +53,12 @@ class Conversation:
         self.llm = llm
         self.system_prompt = system_prompt
         self.history: list[dict[str, str]] = []
-        self._pending: _PendingAction | None = None
+        self._pending_user_action: _PendingAction | None = None
 
     @property
-    def pending_command(self) -> str | None:
+    def pending_user_command(self) -> str | None:
         """Expose the current one-use command without sharing mutable tool arguments."""
-        pending = self._pending
+        pending = self._pending_user_action
         return pending.command if pending else None
 
     def ask(
@@ -90,8 +90,8 @@ class Conversation:
     def _local_answer(self, text: str, *, typed: bool) -> str | None:
         """Return None when the request needs Ollama."""
         # Only the very next message can approve a pending action.
-        pending = self._pending
-        self._pending = None
+        pending = self._pending_user_action
+        self._pending_user_action = None
 
         command = text.strip()
         if command in {"/cancel", "cancel"}:
@@ -245,7 +245,7 @@ class Conversation:
 
         check_cancelled(stop)
         command = "/confirm"
-        self._pending = _PendingAction(command, name, args)
+        self._pending_user_action = _PendingAction(command, name, args)
         self.output.confirmation(command, details)
         return question
 
@@ -308,4 +308,4 @@ class Conversation:
 
     def reset(self) -> None:
         self.history.clear()
-        self._pending = None
+        self._pending_user_action = None

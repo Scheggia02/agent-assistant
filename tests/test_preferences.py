@@ -194,9 +194,9 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(Preferences.load(self.path), Preferences(thinking=True))
 
     def test_voice_settings_round_trip_and_validate_independently(self):
-        from agent_assistant.audio.config import VoiceDetection
+        from agent_assistant.audio.config import VoiceDetectionData
 
-        custom = VoiceDetection(0, 100, 4000, 2000)
+        custom = VoiceDetectionData(0, 100, 4000, 2000)
         Preferences(detection=custom).save(self.path)
         self.assertEqual(Preferences.load(self.path).detection, custom)
         self.start()
@@ -214,7 +214,9 @@ class PreferenceTests(unittest.TestCase):
                 }
             )
         )
-        self.assertEqual(Preferences.load(self.path).detection, VoiceDetection(wake_sensitivity=90))
+        self.assertEqual(
+            Preferences.load(self.path).detection, VoiceDetectionData(wake_sensitivity=90)
+        )
 
     def test_voice_overrides_survive_restart_and_reset_independently(self):
         from agent_assistant.speech.voices import VoiceSettings

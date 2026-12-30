@@ -44,11 +44,11 @@ class VoiceLab(QDialog):
         self.installed = installed_voices()
         # Share the loaded model and playback volume, but keep draft selections separate.
         self.speaker = copy(app.speech_synthesizer)
-        self.stop = Event()
-        self.job: Future[None] | None = None
+        self.preview_stop = Event()
+        self.voice_task: Future[None] | None = None
         self.saving = False
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self._poll)
+        self.timer.timeout.connect(self._check_task_completion)
         self.setWindowTitle(f"Voice lab · {PERSONAS[app.persona].name}")
         self.setMinimumWidth(465)
         layout = QVBoxLayout(self)
@@ -130,12 +130,12 @@ class VoiceLab(QDialog):
             button.setAutoDefault(False)
             actions.addWidget(button)
         layout.addLayout(actions)
-        self.reset.clicked.connect(lambda: self._load(self.defaults))
+        self.reset.clicked.connect(lambda: self._load_settings(self.defaults))
         cancel.clicked.connect(self.reject)
-        self.preview.clicked.connect(self._preview)
-        self.line.returnPressed.connect(self._preview)
-        self.save.clicked.connect(lambda: self._start(saving=True))
-        self._load((app.preferences.voices or {}).get(app.persona, self.defaults))
+        self.preview.clicked.connect(self._toggle_preview)
+        self.line.returnPressed.connect(self._toggle_preview)
+        self.save.clicked.connect(lambda: self._start_voice_task(saving=True))
+        self._load_settings((app.preferences.voices or {}).get(app.persona, self.defaults))
 
     def _slider(self, grid: QGridLayout, row: int, title: str, low: int, high: int) -> QSlider:
         slider = QSlider(Qt.Orientation.Horizontal)
@@ -153,7 +153,7 @@ class VoiceLab(QDialog):
         grid.addWidget(value, row, 2)
         return slider
 
-    def _load(self, settings: VoiceSettings) -> None:
+    def _load_settings(self, settings: VoiceSettings) -> None:
         self._set_mix(settings.engine, settings.weights)
         self.speed.setValue(round(settings.speed * 100))
         self.effect.setCurrentIndex(self.effect.findData(settings.effect))
@@ -194,7 +194,7 @@ class VoiceLab(QDialog):
         shares = " / ".join(f"{n / sum(values):.0%}" for n in values)
         self.mix.setText(f"Relative weights   ·   {shares}" if shares else "No voices installed")
 
-    def _settings(self) -> VoiceSettings:
+    def _read_settings(self) -> VoiceSettings:
         engine = self.engine.currentData()
         weights = {}
         for picker, weight in zip(self.voices, self.weights, strict=True):
@@ -214,16 +214,16 @@ class VoiceLab(QDialog):
             self.intensity.value(),
         )
 
-    def _preview(self) -> None:
-        if self.job:
-            self.stop.set()
+    def _toggle_preview(self) -> None:
+        if self.voice_task:
+            self.preview_stop.set()
             self.status.setText("Stopping…")
         else:
-            self._start(saving=False)
+            self._start_voice_task(saving=False)
 
-    def _start(self, *, saving: bool) -> None:
+    def _start_voice_task(self, *, saving: bool) -> None:
         try:
-            settings = self._settings()
+            settings = self._read_settings()
         except ValueError as error:
             self.status.setText(str(error))
             return
@@ -232,12 +232,12 @@ class VoiceLab(QDialog):
             self.status.setText("Enter a line to preview.")
             return
         self.saving = saving
-        self.stop.clear()
+        self.preview_stop.clear()
         if saving:
-            self.job = self.app.save_voice(settings)
+            self.voice_task = self.app.save_voice(settings)
             self.status.setText("Saving…")
         else:
-            self.job = self.app.preview_voice(self.speaker, settings, text, self.stop)
+            self.voice_task = self._queue_preview(settings, text)
             self.preview.setText("Stop")
             self.status.setText("Preparing and playing the sample…")
         self.controls.setEnabled(False)
@@ -246,12 +246,25 @@ class VoiceLab(QDialog):
         self.save.setEnabled(False)
         self.timer.start(40)
 
-    def _poll(self) -> None:
-        if not self.job or not self.job.done():
+    def _queue_preview(self, settings: VoiceSettings, text: str) -> Future[None]:
+        # Capture the draft on the UI thread. The speech worker must not read
+        # widgets or change the persona's active voice.
+        profile = settings.apply(PERSONAS[self.app.persona])
+        speaker = self.speaker
+        stop = self.preview_stop
+
+        def play_sample() -> None:
+            speaker.select_voice(profile)
+            speaker.speak(text, stop=stop)
+
+        return self.app.submit_speech_task(play_sample)
+
+    def _check_task_completion(self) -> None:
+        if not self.voice_task or not self.voice_task.done():
             return
         self.timer.stop()
-        error = self.job.exception()
-        self.job = None
+        error = self.voice_task.exception()
+        self.voice_task = None
         if self.saving and not error:
             self.accept()
             return
@@ -267,5 +280,5 @@ class VoiceLab(QDialog):
         """Stop an audition before handing the microphone back to the listener."""
         if self.saving:
             return
-        self.stop.set()
+        self.preview_stop.set()
         super().reject()

@@ -14,7 +14,7 @@ PROFILE = Persona(
     style=STYLE,
     engine="kokoro",
     voice="am_onyx",
-    speed=0.98,
-    blend=(("am_onyx", 0.70), ("am_fenrir", 0.30)),
+    speed=1.2,
+    blend=(("am_onyx", 0.50), ("am_fenrir", 0.50)),
     effect="G",
 )
