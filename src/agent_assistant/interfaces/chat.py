@@ -1,12 +1,8 @@
-"""Chat widgets. Insert streamed model text as plain text, never as HTML."""
+"""Chat widgets with live Markdown and math for assistant replies."""
 
-from functools import cache
-
-from PySide6.QtCore import QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
-    QDesktopServices,
-    QFont,
     QHideEvent,
     QIcon,
     QKeyEvent,
@@ -14,9 +10,6 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QResizeEvent,
-    QTextBlockFormat,
-    QTextCharFormat,
-    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -25,7 +18,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
-    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -37,17 +29,12 @@ from agent_assistant.interfaces.theme import (
     AMBER,
     DIM,
     ERROR,
-    FONT_FAMILIES,
     ICON_INK,
     STATE_COLORS,
-    TEXT_PRIMARY,
     chat_style,
     state_label,
 )
-
-# Vertical rhythm of the conversation, in pixels.
-_TURN_GAP = 18  # Above each new speaker.
-_BODY_GAP = 4  # Between a speaker's name and their message.
+from agent_assistant.interfaces.transcript import Transcript
 
 
 def draw_microphone(painter: QPainter, *, recording: bool = False) -> None:
@@ -86,24 +73,6 @@ def _button(text: str, *, role: str = "") -> QPushButton:
 
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
-
-
-@cache
-def _char_format(color: str, pixel_size: int, *, bold: bool = False) -> QTextCharFormat:
-    """Text style for one run of conversation text."""
-    font = QFont()
-    font.setFamilies(list(FONT_FAMILIES))
-    font.setPixelSize(pixel_size)
-    font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
-    fmt = QTextCharFormat()
-    fmt.setFont(font)
-    fmt.setForeground(QColor(color))
-    return fmt
-
-
-def _open_source(url: QUrl) -> None:
-    if url.isValid() and url.scheme() in ("http", "https") and url.host():
-        QDesktopServices.openUrl(url)
 
 
 class _ModelLabel(QLabel):
@@ -184,7 +153,7 @@ class ConfirmationPanel(QWidget):
 
 
 class ChatWindow(QWidget):
-    """Full chat view. Model output is always shown as plain text."""
+    """Full chat view with a streaming, formatted transcript."""
 
     hidden = Signal()
     send_requested = Signal()  # Send clicked, or Enter with text to send.
@@ -208,7 +177,7 @@ class ChatWindow(QWidget):
         column.setContentsMargins(24, 20, 24, 20)
         column.setSpacing(14)
         column.addLayout(self._build_header())
-        self.history = self._build_history()
+        self.history = Transcript()
         column.addWidget(self.history, 1)
         self.confirmation = ConfirmationPanel(self)
         column.addWidget(self.confirmation)
@@ -265,14 +234,6 @@ class ChatWindow(QWidget):
 
         return header
 
-    def _build_history(self) -> QTextBrowser:
-        history = QTextBrowser()
-        history.setOpenLinks(False)
-        history.anchorClicked.connect(_open_source)
-        history.setAccessibleName("Conversation")
-        history.setPlaceholderText("Ask me anything.")
-        return history
-
     def _build_composer(self) -> QFrame:
         composer = QFrame()
         composer.setObjectName("composer")
@@ -304,6 +265,7 @@ class ChatWindow(QWidget):
         """Keep old messages in their original speaker's colour."""
         if accent != self.accent:
             self.accent = accent
+            self.history.accent = accent
             self.setStyleSheet(chat_style(accent))
             self._style_mic()
 
@@ -354,43 +316,6 @@ class ChatWindow(QWidget):
         self.busy, self._can_stop = busy, not switching
         self._sync_action()
 
-    def append(
-        self,
-        text: str,
-        *,
-        label: str = "",
-        error: bool = False,
-        secondary: bool = False,
-        url: str = "",
-    ) -> None:
-        """Start a labelled turn or continue a streamed message, preserving selection."""
-        bar = self.history.verticalScrollBar()
-        follow = bar.value() >= bar.maximum() - 3
-        cursor = QTextCursor(self.history.document())
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-
-        if label:
-            color = ERROR if error else DIM if label == "You" else self.accent
-            self._new_block(cursor, _TURN_GAP)
-            cursor.insertText(label, _char_format(color, 12, bold=True))
-            self._new_block(cursor, _BODY_GAP)
-
-        if secondary:
-            self._new_block(cursor, _BODY_GAP)
-            fmt = QTextCharFormat(_char_format(DIM, 13))
-            if url:
-                fmt.setAnchor(True)
-                fmt.setAnchorHref(url)
-                fmt.setFontUnderline(True)
-                fmt.setToolTip(url)
-            cursor.insertText(text.strip(), fmt)
-        else:
-            color = ERROR if error else TEXT_PRIMARY
-            cursor.insertText(text, _char_format(color, 15))
-
-        if follow:
-            bar.setValue(bar.maximum())
-
     def _action_pressed(self) -> None:
         # A turn can finish between press and release. Never send a draft on Stop.
         self._send_on_click = self.action.property("role") == "primary"
@@ -419,12 +344,3 @@ class ChatWindow(QWidget):
             # Re-apply the style sheet so the new role's colours show.
             self.action.style().unpolish(self.action)
             self.action.style().polish(self.action)
-
-    def _new_block(self, cursor: QTextCursor, top_margin: int) -> None:
-        """Start a paragraph; the very first one gets no top margin."""
-        block = QTextBlockFormat()
-        if self.history.document().isEmpty():
-            cursor.setBlockFormat(block)
-        else:
-            block.setTopMargin(top_margin)
-            cursor.insertBlock(block)

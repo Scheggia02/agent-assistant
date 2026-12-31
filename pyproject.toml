@@ -31,7 +31,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-desktop = ["pyside6-essentials>=6.8"]
+desktop = [
+    "pyside6-essentials>=6.8",
+    "ziamath>=0.13",
+]
 
 [build-system]
 requires = ["uv_build"] # Allow uv_build to float to the latest stable release
@@ -51,6 +54,7 @@ dev = [
     "pyside6-essentials>=6.8",
     "pyright>=1.1.414",
     "ruff>=0.17.8",
+    "ziamath>=0.13",
 ]
 
 [tool.ruff]

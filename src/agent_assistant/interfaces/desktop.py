@@ -460,7 +460,7 @@ class Desktop:
         self.app.interrupt(mute=mute)
         self._drain(discard_transcript=pending or mute)
         if pending and self._voice_prompt_visible and not self.opening:
-            self.chat.append("Voice request cancelled.", secondary=True)
+            self.chat.history.add_activity("Voice request cancelled.")
         self._new_request()
         self.hold.release(send=False)
         if self.app.turn_pending():
@@ -474,7 +474,7 @@ class Desktop:
             return
 
         self.confirm_command = None
-        self.chat.append("Approve" if approve else "Reject", label="You")
+        self.chat.history.add_message("You", "Approve" if approve else "Reject")
         self._new_request()
         self.app.submit_text(command if approve else "/cancel")
         self._poll()
@@ -492,7 +492,7 @@ class Desktop:
         if self.compact:
             self.overlay.set_typing(False)
         self.confirm_command = None
-        self.chat.append(text, label="You")
+        self.chat.history.add_message("You", text)
         self._new_request(text)
         self.app.submit_text(text)
         self._poll()
@@ -506,14 +506,21 @@ class Desktop:
         self.title = title or human_title
         self.detail = detail
         self.error_until = monotonic() + ERROR_SECONDS
-        self.chat.append(detail, label=self.title, error=True)
+        self.chat.history.add_message(self.title, detail, error=True)
 
     def _drain(self, *, discard_transcript: bool = False) -> None:
         """Keep the full transcript in chat and only two short excerpts for the overlay."""
+        history = self.chat.history
         transcript = ""
+        reply_chunks: list[str] = []
         # Qt is the sole consumer. Workers can only add events between these calls.
         while not self.output.events.empty():
             kind, text, extra = self.output.events.get_nowait()
+            # Format consecutive tokens together, before the next label or source.
+            if reply_chunks and kind != "text":
+                history.append_reply_chunk("".join(reply_chunks))
+                reply_chunks.clear()
+
             # On cancellation, keep a queued prompt only if its answer also arrived.
             if kind == "user":
                 transcript = text
@@ -521,7 +528,7 @@ class Desktop:
                     continue
             if transcript and kind != "state":
                 self._voice_prompt_visible = True
-                self.chat.append(transcript, label="You")
+                history.add_message("You", transcript)
                 self.detail = _preview(transcript)
                 transcript = ""
 
@@ -531,30 +538,34 @@ class Desktop:
 
                 self.phase = State(text)
             elif kind == "reply_done":
+                history.finish_reply()
                 self._answered_turn = self.app.current_turn
             elif kind == "tool":
                 self.phase = State.EXECUTING_TOOL
                 self.title, self.detail = text, _preview(extra)
                 detail = f"  ·  {extra}" if extra else ""
-                self.chat.append(f"{text}{detail}", secondary=True)
+                history.add_activity(f"{text}{detail}")
             elif kind == "secondary":
-                self.chat.append(text, secondary=True, url=extra)
+                history.add_activity(text, url=extra)
             elif kind == "confirmation":
                 self.confirm_command = text
                 for panel in (self.chat.confirmation, self.overlay.confirmation):
                     panel.details.setPlainText(extra)
             elif kind == "assistant":
-                self.chat.append("", label=text)
+                history.add_message(text)
                 self.phase = State.REPLYING
             elif kind == "error":
                 self._error(text, title=extra)
             elif kind == "text":
                 if self.phase == State.EXECUTING_TOOL:
-                    self.chat.append("", label=PERSONAS[self.app.persona].name)
+                    history.add_message(PERSONAS[self.app.persona].name)
                     self.phase = State.REPLYING
-                self.chat.append(text)
+                reply_chunks.append(text)
                 self.opening = (self.opening + text)[: 2 * LIVE_CHARS]
                 self.latest = (self.latest + text)[-2 * LIVE_CHARS :]
+
+        if reply_chunks:
+            history.append_reply_chunk("".join(reply_chunks))
 
     def _input_locked(self) -> bool:
         return (

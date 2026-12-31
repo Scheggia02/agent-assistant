@@ -103,7 +103,15 @@ keep your **Speak replies** preference. Change it in Settings or with `/tts on`
 or `/tts off` in the terminal.
 On Wayland, window placement and stacking depend on the compositor.
 
-Development installs include PySide6 Essentials. For a terminal-only install,
+Chat formats Markdown and equations as the assistant replies. Use
+`\(x\)` or `$x$` for inline math and `\[x\]` or `$$x$$` for centered equations.
+Equations render locally with ZiaMath. Code examples stay literal.
+The overlay previews formulas as text without the surrounding math delimiters.
+The terminal keeps the original LaTeX, including delimiters.
+Press Ctrl+C to copy one equation or a passage containing several equations.
+Equations paste as LaTeX without delimiters, with surrounding text and line breaks intact.
+
+Development installs include PySide6 Essentials and ZiaMath. For a terminal-only install,
 use `uv run --no-dev python -m agent_assistant`. For a desktop install without
 development tools, use `uv run --no-dev --extra desktop python -m agent_assistant --gui`.
 See the [interface walkthrough](docs/INTERFACES.md).

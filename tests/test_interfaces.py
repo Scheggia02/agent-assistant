@@ -159,6 +159,223 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(self.view.chat.busy)
             client.chat.assert_not_called()
 
+    def test_markdown_and_math_render_before_reply_finishes(self):
+        from PySide6.QtGui import QFont, QTextCharFormat
+
+        from agent_assistant.interfaces.math_renderer import render_equation
+
+        chat = self.view.chat
+        chat.history.add_message("You", "Question")
+        self.output.begin_reply("Jarvis", False)
+        self.output.write(r"**Proof** with \(x")
+        self.view._drain()
+        document = chat.history.document()
+        self.assertEqual(document.find("Proof").charFormat().fontWeight(), QFont.Weight.Bold)
+        self.assertNotIn("\ufffc", document.toPlainText())
+
+        with patch(
+            "agent_assistant.interfaces.formatting.render_equation", wraps=render_equation
+        ) as render:
+            self.output.write(r"^2\)")
+            self.view._drain()
+            equation = document.find("\ufffc").charFormat()
+            self.assertTrue(equation.isImageFormat())
+            self.assertEqual(
+                equation.verticalAlignment(), QTextCharFormat.VerticalAlignment.AlignMiddle
+            )
+
+            chat.history.setTextCursor(document.find("Proof"))
+            self.output.write(" and **more**")
+            self.view._drain()
+            self.assertEqual(chat.history.textCursor().selectedText(), "Proof")
+            render.assert_called_once()
+
+        self.output.write_secondary_activity("Source")
+        self.output.separator()
+        self.view._drain()
+        self.assertEqual(
+            document.toPlainText().splitlines(),
+            ["You", "Question", "Jarvis", "Proof with \ufffc and more", "Source"],
+        )
+
+    def test_transcript_retains_reply_sources_until_new_chat(self):
+        history = self.view.chat.history
+        history.add_message("Iris")
+        history.append_reply_chunk("**Proof** with $x")
+        history.append_reply_chunk("^2$.")
+        history.add_activity("Source")
+        history.add_message("Iris")
+        history.append_reply_chunk("Next answer")
+        history.finish_reply()
+        self.assertEqual(
+            list(history.reply_sources.values()), ["**Proof** with $x^2$.", "Next answer"]
+        )
+
+        self.view._reset()
+        self.assertFalse(history.reply_sources)
+        self.assertEqual(history.toPlainText(), "")
+
+    def test_copy_single_equation_in_either_selection_direction(self):
+        from PySide6.QtGui import QTextCursor
+
+        history = self.view.chat.history
+        history.add_message("Iris")
+        history.append_reply_chunk(r"Given $x^2$, evaluate \[\frac{a+b}{c+d}\]")
+        history.finish_reply()
+        document = history.document()
+        equation = document.find("\ufffc")
+        for latex in ("x^2", r"\frac{a+b}{c+d}"):
+            history.setTextCursor(equation)
+            self.assertEqual(history.createMimeDataFromSelection().text(), latex)
+            reverse = QTextCursor(equation)
+            reverse.setPosition(equation.selectionEnd())
+            reverse.setPosition(equation.selectionStart(), QTextCursor.MoveMode.KeepAnchor)
+            history.setTextCursor(reverse)
+            self.assertEqual(history.createMimeDataFromSelection().text(), latex)
+            equation = document.find("\ufffc", equation)
+
+        history.setTextCursor(document.find("Given"))
+        self.assertEqual(history.createMimeDataFromSelection().text(), "Given")
+
+    def test_copy_passage_replaces_only_selected_equations(self):
+        from PySide6.QtGui import QTextCursor
+
+        history = self.view.chat.history
+        history.add_message("Iris")
+        history.append_reply_chunk(
+            r"Skip $a$. **Given** 🌍 $x^2$ and \(\sqrt{y}\), evaluate "
+            r"\[\frac{x^2}{y}\] End. Skip $b$."
+        )
+        history.finish_reply()
+        document = history.document()
+        original = document.toPlainText()
+        selection = document.find("End.")
+        selection.setPosition(selection.selectionEnd())
+        selection.setPosition(
+            document.find("Given").selectionStart(), QTextCursor.MoveMode.KeepAnchor
+        )
+        history.setTextCursor(selection)
+
+        copied = history.createMimeDataFromSelection()
+        self.assertEqual(
+            copied.text(), "Given 🌍 x^2 and \\sqrt{y}, evaluate\n\\frac{x^2}{y}\nEnd."
+        )
+        self.assertEqual(document.toPlainText(), original)
+        self.assertEqual(history.textCursor().selectedText(), selection.selectedText())
+
+    def test_partial_emphasis_never_flashes_a_horizontal_rule(self):
+        history = self.view.chat.history
+        history.add_message("Iris")
+        for token in ("*", "**", "Hello", "***", "\n\n___", "World___"):
+            history.append_reply_chunk(token)
+            self.assertNotIn("<hr", history.document().toHtml())
+        self.assertEqual(history.toPlainText().splitlines(), ["Iris", "Hello", "World"])
+
+    def test_streamed_dividers_do_not_duplicate_or_hide_the_first_paragraph(self):
+        history = self.view.chat.history
+        history.add_message("Iris")
+        document = history.document()
+        for token in ("---\n", "\n**First**", "\n\n---"):
+            history.append_reply_chunk(token)
+            self.assertEqual(document.toHtml().count("<hr"), 1)
+        history.append_reply_chunk("\n\nSecond\n\n---")
+        self.assertEqual(document.toHtml().count("<hr"), 2)
+        history.finish_reply()
+        self.assertEqual(document.toHtml().count("<hr"), 3)
+        self.assertIn("First", document.toPlainText())
+        self.assertIn("Second", document.toPlainText())
+
+    def test_equations_gain_pixels_without_growing_on_high_density_displays(self):
+        from agent_assistant.interfaces.math_renderer import render_equation
+
+        for ratio in (1.0, 1.5, 2.0):
+            image = render_equation(
+                r"\frac{x^2}{y}", inline=True, font_size=16, color="#ffffff", pixel_ratio=ratio
+            )
+            self.assertEqual(image.devicePixelRatio(), ratio)
+            if ratio == 1.0:
+                original = image.size()
+            self.assertAlmostEqual(image.width(), original.width() * ratio, delta=1)
+            self.assertAlmostEqual(image.height(), original.height() * ratio, delta=1)
+
+    def test_new_reply_excludes_interrupted_text(self):
+        self.output.begin_reply("Iris", False)
+        self.output.write("Unfinished")
+        self.output.begin_reply("Iris", False)
+        self.output.write("Next answer")
+        self.output.separator()
+        self.view._drain()
+        self.assertEqual(
+            self.view.chat.history.toPlainText().splitlines(),
+            ["Iris", "Unfinished", "Iris", "Next answer"],
+        )
+
+    def test_open_code_fence_keeps_equations_literal_while_streaming(self):
+        self.output.begin_reply("Iris", False)
+        self.output.write("Example\n\n```tex\n$x$\n")
+        self.view._drain()
+        history = self.view.chat.history
+        self.assertIn("$x$", history.toPlainText())
+        self.assertNotIn("\ufffc", history.toPlainText())
+        self.output.write("```\n\nRendered $x$")
+        self.view._drain()
+        self.assertIn("$x$", history.toPlainText())
+        self.assertTrue(history.toPlainText().endswith("Rendered \ufffc"))
+
+    def test_inline_math_replaces_only_the_current_reply_placeholders(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QTextDocument
+
+        chat = self.view.chat
+        chat.history.add_message("You", "MATHPLACEHOLDER0END $x$")
+        self.output.begin_reply("Iris", False)
+        self.output.write(r"**Proof** with $x^2$ and \(x")
+        self.output.write(r"^3\), code `$x$`.")
+        self.output.separator()
+        self.view._drain()
+
+        # Qt represents each embedded image with one object replacement character.
+        document = chat.history.document()
+        self.assertEqual(
+            document.toPlainText().splitlines(),
+            ["You", "MATHPLACEHOLDER0END $x$", "Iris", "Proof with \ufffc and \ufffc, code $x$."],
+        )
+        image_format = document.find("\ufffc").charFormat().toImageFormat()
+        image = document.resource(
+            QTextDocument.ResourceType.ImageResource, QUrl(image_format.name())
+        )
+        self.assertFalse(image.isNull())
+        self.assertTrue(
+            any(
+                image.pixelColor(x, y).alpha()
+                for x in range(image.width())
+                for y in range(image.height())
+            )
+        )
+
+    def test_display_math_is_centered_in_separate_blocks(self):
+        from PySide6.QtCore import Qt
+
+        self.output.begin_reply("Iris", False)
+        self.output.write(r"First \[\frac{x}{y}\] then $$\int_0^1 x^2 dx$$")
+        self.output.separator()
+        self.view._drain()
+
+        document = self.view.chat.history.document()
+        self.assertEqual(
+            document.toPlainText().splitlines(), ["Iris", "First", "\ufffc", "then", "\ufffc"]
+        )
+        for index in (2, 4):
+            block = document.findBlockByNumber(index)
+            self.assertEqual(block.blockFormat().alignment(), Qt.AlignmentFlag.AlignHCenter)
+
+    def test_malformed_math_keeps_its_source_and_next_equation_renders(self):
+        self.output.begin_reply("Iris", False)
+        self.output.write(r"\(\frac{1}\) then $x$")
+        self.output.separator()
+        self.view._drain()
+        self.assertEqual(self.view.chat.history.toPlainText(), "Iris\n\\frac{1} then \ufffc")
+
     def test_gui_sends_and_clears(self):
         chat = self.view.chat
         self.app.conversation.llm.chat.return_value = {"content": "Hello there.", "tool_calls": []}
@@ -467,6 +684,23 @@ class DesktopTests(unittest.TestCase):
         self.view._poll()
         self.assertEqual(overlay.state, State.IDLE)
         self.assertEqual(overlay.context_detail, "")
+
+    def test_overlay_previews_math_as_text_while_chat_renders_it(self):
+        self.view._show(True)
+        self.app.tts_enabled = False
+        self.app.current_turn = job = Future()
+        self.output.begin_reply("Iris", False)
+        self.output.write(r"**Result** \(x")
+        self.view._poll()
+        self.output.write(r"*\) and `C#`")
+        self.view._poll()
+
+        self.assertEqual(self.view.overlay.context_detail, "Result x* and C#")
+        self.assertIn("\ufffc", self.view.chat.history.toPlainText())
+        self.output.separator()
+        job.set_result(None)
+        self.view._poll()
+        self.assertEqual(self.view.overlay.context_detail, "Result x* and C#")
 
     def test_finished_preview_opens_chat_and_resets_on_next_turn(self):
         from PySide6.QtCore import Qt
@@ -1146,7 +1380,7 @@ class DesktopTests(unittest.TestCase):
         cursor = history.document().find("New")
         self.assertEqual(cursor.charFormat().anchorHref(), url)
         self.assertFalse(history.document().find("Plain").charFormat().isAnchor())
-        with patch("agent_assistant.interfaces.chat.QDesktopServices.openUrl") as open_url:
+        with patch("agent_assistant.interfaces.transcript.QDesktopServices.openUrl") as open_url:
             QTest.mouseClick(
                 history.viewport(),
                 Qt.MouseButton.LeftButton,
