@@ -61,6 +61,18 @@ class TerminalTests(unittest.TestCase):
         self.assert_reply("Hi there.")
         self.assertEqual(self.chat.history[-1]["content"], "Hi there.")
 
+    def test_streamed_math_keeps_its_original_source(self):
+        chunks = [r"Use \(x", r"^2\) and ", r"\[\frac{a}{b}\]"]
+
+        def generate(messages, *, on_text, stop):
+            for chunk in chunks:
+                on_text(chunk)
+            return {"content": "".join(chunks), "tool_calls": []}
+
+        self.chat.llm.chat.side_effect = generate
+        Reply(conversation=self.chat, question="Show the formulas").run()
+        self.assert_reply("".join(chunks))
+
     def test_cleanup_on_failure_or_interrupt(self):
         for message in ("Transcribing...", "Agent is thinking..."):
             with self.assertRaises(KeyboardInterrupt), Terminal().status(message):

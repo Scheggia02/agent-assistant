@@ -25,6 +25,7 @@ from agent_assistant.interfaces.overlay import Overlay
 from agent_assistant.interfaces.push_to_talk import HoldToTalk
 from agent_assistant.interfaces.settings import MODE_LABELS, SettingsDialog
 from agent_assistant.interfaces.theme import PERSONA_COLORS, style_menu
+from agent_assistant.math.parser import parse_content
 
 _log = logging.getLogger(__name__)
 
@@ -64,9 +65,18 @@ def _humanize_error(error: object) -> tuple[str, str]:
     return "Something went wrong", first_line or "Please try again."
 
 
+def _preview_text(text: str) -> str:
+    """Strip Markdown only from prose so symbols inside math, code and URLs survive."""
+    parts = (
+        _MARKDOWN.sub("", part.content) if part.kind == "markdown" else part.content
+        for part in parse_content(text)
+    )
+    return " ".join("".join(parts).split())
+
+
 def _preview(text: str, *, latest: bool = False) -> str:
     """Keep either the opening words or the streaming tail within two lines."""
-    text = " ".join(_MARKDOWN.sub("", text).split())
+    text = _preview_text(text)
     if len(text) <= LIVE_CHARS:
         return text
 
@@ -104,7 +114,9 @@ class DesktopOutput:
         self.events.put(("user", text, ""))
 
     def tool_activity(self, name: str, detail: str = "") -> None:
-        self.events.put(("tool", name, detail[:100] + "..."))
+        if len(detail) > 100:
+            detail = detail[:100] + "..."
+        self.events.put(("tool", name, detail))
 
     def confirmation(self, command: str, details: str) -> None:
         self.events.put(("confirmation", command, details))
@@ -633,7 +645,7 @@ class Desktop:
             case State.REPLYING:
                 return "Answer", _preview(self.latest, latest=True)
             case State.COMPLETED:
-                return "", " ".join(_MARKDOWN.sub("", self.opening).split())
+                return "", _preview_text(self.opening)
             case State.SPEAKING:
                 return "Answer", _preview(self.opening)
             case _:
